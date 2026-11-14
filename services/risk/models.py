@@ -11,6 +11,10 @@ class Rule:
     approver_id: int | None
     created_at: str
     decided_at: str | None
+    min_amount: str | None = None
+    amount_currency: str | None = None
+    country_not: str | None = None
+    category_code: str | None = None
 
 
 @dataclass(frozen=True)

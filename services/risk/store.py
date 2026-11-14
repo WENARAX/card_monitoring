@@ -1,62 +1,35 @@
+from db.scripts import read_sql
 from shared.db import session
-from shared.errors import NotFoundError
+from shared.errors import BusinessError, NotFoundError
 
 from .models import Assessment, Rule, RuleHit, Threshold
 
 SERVICE = "risk"
+SCHEMA = read_sql("risk.sql")
+SEED = read_sql("risk_seed.sql")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS rules (
-    id INTEGER PRIMARY KEY,
-    condition TEXT NOT NULL,
-    score_weight INTEGER NOT NULL,
-    state TEXT NOT NULL,
-    author_id INTEGER NOT NULL,
-    approver_id INTEGER,
-    created_at TEXT NOT NULL,
-    decided_at TEXT
-);
-CREATE TABLE IF NOT EXISTS assessments (
-    id INTEGER PRIMARY KEY,
-    subject_type TEXT NOT NULL,
-    subject_id INTEGER NOT NULL,
-    score INTEGER NOT NULL,
-    recommendation TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rule_hits (
-    id INTEGER PRIMARY KEY,
-    rule_id INTEGER NOT NULL REFERENCES rules(id),
-    assessment_id INTEGER NOT NULL REFERENCES assessments(id),
-    weight INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS thresholds (
-    id INTEGER PRIMARY KEY,
-    amount TEXT NOT NULL,
-    currency TEXT NOT NULL,
-    user_id INTEGER NOT NULL,
-    set_at TEXT NOT NULL
-);
-"""
 
-SEED = """
-INSERT INTO rules (id, condition, score_weight, state, author_id, approver_id, created_at, decided_at) VALUES
-    (1, 'сумма от 400 BYN и страна не Беларусь', 40, 'действует', 2, 3, '2026-02-01T12:00:00', '2026-02-02T09:00:00'),
-    (2, 'категория получателя 7995', 60, 'проект', 2, NULL, '2026-03-12T11:00:00', NULL);
-INSERT INTO assessments (id, subject_type, subject_id, score, recommendation, created_at) VALUES
-    (1, 'запрос аутентификации', 1, 12, 'frictionless', '2026-03-11T09:40:01'),
-    (2, 'операция', 1, 18, 'пропуск', '2026-03-11T09:40:12'),
-    (3, 'операция', 2, 81, 'приостановка', '2026-03-12T10:02:01');
-INSERT INTO rule_hits (id, rule_id, assessment_id, weight) VALUES
-    (1, 1, 3, 40);
-INSERT INTO thresholds (id, amount, currency, user_id, set_at) VALUES
-    (1, '200.00', 'BYN', 3, '2026-01-15T08:00:00');
-"""
+def _migrate(connection) -> None:
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(rules)")}
+    for name in ("min_amount", "amount_currency", "country_not", "category_code"):
+        if name not in columns:
+            connection.execute(f"ALTER TABLE rules ADD COLUMN {name} TEXT")
+    connection.execute(
+        """
+        UPDATE rules
+        SET min_amount = '400', amount_currency = 'BYN', country_not = 'BY'
+        WHERE id = 1 AND min_amount IS NULL
+        """
+    )
+    connection.execute(
+        "UPDATE rules SET category_code = '7995' WHERE id = 2 AND category_code IS NULL"
+    )
 
 
 def ensure() -> None:
     with session(SERVICE) as connection:
         connection.executescript(SCHEMA)
+        _migrate(connection)
         count = connection.execute("SELECT COUNT(*) FROM rules").fetchone()[0]
         if count == 0:
             connection.executescript(SEED)
@@ -126,3 +99,72 @@ def current_threshold() -> Threshold:
         "Порог оператора не задан",
     )
     return Threshold(**dict(row))
+
+
+def _next(connection, table: str) -> int:
+    return connection.execute(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {table}").fetchone()[0]
+
+
+def save_assessment(subject_type: str, subject_id: int, score: int, recommendation: str, created_at: str, hits: list[tuple[int, int]]) -> Assessment:
+    with session(SERVICE) as connection:
+        existing = connection.execute(
+            "SELECT id FROM assessments WHERE subject_type = ? AND subject_id = ?",
+            (subject_type, subject_id),
+        ).fetchone()
+        if existing is not None:
+            raise BusinessError("Оценка для этого объекта уже выполнена")
+        new_id = _next(connection, "assessments")
+        connection.execute(
+            """
+            INSERT INTO assessments (id, subject_type, subject_id, score, recommendation, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (new_id, subject_type, subject_id, score, recommendation, created_at),
+        )
+        for rule_id, weight in hits:
+            hit_id = _next(connection, "rule_hits")
+            connection.execute(
+                "INSERT INTO rule_hits (id, rule_id, assessment_id, weight) VALUES (?, ?, ?, ?)",
+                (hit_id, rule_id, new_id, weight),
+            )
+    return get_assessment(new_id)
+
+
+def save_rule(condition: str, score_weight: int, author_id: int, created_at: str, min_amount: str | None, amount_currency: str | None, country_not: str | None, category_code: str | None, incident_ids: list[int]) -> Rule:
+    with session(SERVICE) as connection:
+        new_id = _next(connection, "rules")
+        connection.execute(
+            """
+            INSERT INTO rules (
+                id, condition, score_weight, state, author_id, approver_id, created_at, decided_at,
+                min_amount, amount_currency, country_not, category_code
+            ) VALUES (?, ?, ?, 'проект', ?, NULL, ?, NULL, ?, ?, ?, ?)
+            """,
+            (new_id, condition, score_weight, author_id, created_at, min_amount, amount_currency, country_not, category_code),
+        )
+        for incident_id in incident_ids:
+            basis_id = _next(connection, "rule_basis")
+            connection.execute(
+                "INSERT INTO rule_basis (id, rule_id, incident_id) VALUES (?, ?, ?)",
+                (basis_id, new_id, incident_id),
+            )
+    return get_rule(new_id)
+
+
+def update_rule_state(rule_id: int, state: str, approver_id: int, decided_at: str) -> Rule:
+    with session(SERVICE) as connection:
+        connection.execute(
+            "UPDATE rules SET state = ?, approver_id = ?, decided_at = ? WHERE id = ?",
+            (state, approver_id, decided_at, rule_id),
+        )
+    return get_rule(rule_id)
+
+
+def save_threshold(amount: str, currency: str, user_id: int, set_at: str) -> Threshold:
+    with session(SERVICE) as connection:
+        new_id = _next(connection, "thresholds")
+        connection.execute(
+            "INSERT INTO thresholds (id, amount, currency, user_id, set_at) VALUES (?, ?, ?, ?, ?)",
+            (new_id, amount, currency, user_id, set_at),
+        )
+    return current_threshold()

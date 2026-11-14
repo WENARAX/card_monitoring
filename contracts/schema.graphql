@@ -1,0 +1,224 @@
+type ActionResultType {
+  message: String!
+}
+
+type AuditType {
+  id: Int!
+  action: String!
+  objectType: String!
+  objectId: Int!
+  createdAt: String!
+  userName: String!
+}
+
+type BlockViewType {
+  reason: String!
+  blockedAt: String!
+  authorName: String!
+  authorRole: String!
+}
+
+type DecisionViewType {
+  outcome: String!
+  comment: String!
+  createdAt: String!
+  authorName: String!
+  authorRole: String!
+}
+
+type DictionariesType {
+  channels: [DictionaryItemType!]!
+  countries: [DictionaryItemType!]!
+  categories: [DictionaryItemType!]!
+}
+
+type DictionaryItemType {
+  id: Int!
+  code: String!
+  name: String!
+}
+
+type FiredRuleType {
+  id: Int!
+  condition: String!
+  weight: Int!
+  state: String!
+}
+
+type HistoryItemType {
+  amount: String!
+  currency: String!
+  createdAt: String!
+  channelName: String!
+  recipient: String!
+}
+
+type IncidentQueueItemType {
+  id: Int!
+  status: String!
+  detectedAt: String!
+  amount: String!
+  currency: String!
+  channelCode: String!
+  channelName: String!
+  recipient: String!
+  score: Int!
+  recommendation: String!
+  maskedPan: String!
+  operationId: Int
+}
+
+type IntakeFormType {
+  channels: [DictionaryItemType!]!
+  countries: [DictionaryItemType!]!
+  categories: [DictionaryItemType!]!
+  cards: [MonitoredCardType!]!
+}
+
+type LoginResultType {
+  token: String!
+  user: StaffType!
+}
+
+type MoneyTotalType {
+  currency: String!
+  amount: String!
+}
+
+type MonitoredCardType {
+  id: Int!
+  maskedPan: String!
+  status: String!
+  paymentSystem: String!
+  holderName: String!
+  cardType: String!
+}
+
+type Mutation {
+  """Вход сотрудника. В ответе JWT, пароль не возвращается"""
+  login(userLogin: String!, password: String!): LoginResultType
+
+  """Завершает активную сессию"""
+  logout: ActionResultType
+
+  """Приём сообщения внешнего контура и оценка риска"""
+  receiveOperation(cardId: Int!, channelCode: String!, countryCode: String!, amount: String!, currency: String!, recipient: String!, limitChecked: Boolean!, categoryCode: String = null, authMode: String = null, authResult: String = null, deviceSummary: String = null, merchantSummary: String = null, externalVerdict: String = null): OperationCardType
+
+  """Оператор снимает приостановку в пределах порога"""
+  releaseSuspension(incidentId: Int!, comment: String!): IncidentQueueItemType
+
+  """Аналитик фиксирует решение по инциденту"""
+  reviewIncident(incidentId: Int!, outcome: String!, comment: String!): IncidentQueueItemType
+
+  """Аналитик блокирует карточку после подтверждённого мошенничества"""
+  blockCard(incidentId: Int!): ActionResultType
+
+  """Аналитик создаёт проект правила"""
+  draftRule(condition: String!, scoreWeight: Int!, incidentIds: [Int!]!, minAmount: String = null, amountCurrency: String = null, countryNot: String = null, categoryCode: String = null): RuleViewType
+
+  """Руководитель утверждает или отклоняет проект"""
+  decideRule(ruleId: Int!, approved: Boolean!): RuleViewType
+
+  """Руководитель задаёт порог оператора"""
+  setThreshold(amount: String!, currency: String!): ActionResultType
+
+  """Регистрация сотрудника. Учётную запись создаёт администратор"""
+  createStaff(login: String!, password: String!, role: String!, fullName: String!): StaffType
+  updateStaff(userId: Int!, role: String!, fullName: String!): StaffType
+  disableStaff(userId: Int!): StaffType
+  addDictionary(kind: String!, code: String!, name: String!): ActionResultType
+  removeDictionary(kind: String!, itemId: Int!): ActionResultType
+}
+
+type OperationCardType {
+  id: Int!
+  amount: String!
+  currency: String!
+  createdAt: String!
+  recipient: String!
+  limitChecked: Boolean!
+  channelName: String!
+  countryName: String!
+  categoryName: String
+  maskedPan: String!
+  cardStatus: String!
+  paymentSystem: String!
+  holderName: String!
+  clientName: String!
+  authMode: String
+  authResult: String
+  score: Int!
+  recommendation: String!
+  firedRules: [FiredRuleType!]!
+  decisions: [DecisionViewType!]!
+  blocks: [BlockViewType!]!
+  history: [HistoryItemType!]!
+}
+
+type Query {
+  """Очередь инцидентов оператора, аналитика и руководителя"""
+  incidentQueue(status: String = null, channelCode: String = null, minAmount: String = null, maxAmount: String = null, sortBy: String! = "detectedAt", descending: Boolean! = true, search: String = null): [IncidentQueueItemType!]!
+
+  """Карточка операции: режим аутентификации, показатель, правила и история"""
+  operationCard(id: Int!): OperationCardType
+
+  """Правила оценки: проект, действующее и отклонённое"""
+  rules(state: String = null): [RuleViewType!]!
+  rule(id: Int!): RuleViewType
+
+  """Отчёт руководителя по решениям. Отдельной таблицы отчёта нет"""
+  report(channelCode: String = null): ReportType!
+
+  """Сотрудники службы мониторинга"""
+  staff: [StaffType!]!
+
+  """Журнал действий"""
+  auditLog(userId: Int = null): [AuditType!]!
+
+  """Справочники каналов, стран и категорий получателя"""
+  dictionaries: DictionariesType!
+
+  """Карточки службы мониторинга. Полный номер не отдаётся"""
+  monitoredCards: [MonitoredCardType!]!
+
+  """Действующий порог суммы, до которого оператор снимает приостановку"""
+  operatorThreshold: ThresholdType!
+
+  """
+  Данные имитатора внешнего контура. Сотрудник для этого запроса не нужен
+  """
+  intakeForm: IntakeFormType!
+}
+
+type ReportType {
+  incidentCount: Int!
+  stoppedAmounts: [MoneyTotalType!]!
+  falsePositiveShare: String
+  notice: String
+  channelName: String
+  firedRules: [FiredRuleType!]!
+}
+
+type RuleViewType {
+  id: Int!
+  condition: String!
+  scoreWeight: Int!
+  state: String!
+  createdAt: String!
+  decidedAt: String
+  authorName: String!
+  approverName: String
+}
+
+type StaffType {
+  id: Int!
+  login: String!
+  role: String!
+  status: String!
+  fullName: String!
+}
+
+type ThresholdType {
+  amount: String!
+  currency: String!
+}

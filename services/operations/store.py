@@ -1,81 +1,12 @@
+from db.scripts import read_sql
 from shared.db import session
-from shared.errors import NotFoundError
+from shared.errors import BusinessError, NotFoundError
 
 from .models import AuthRequest, DictionaryItem, Operation
 
 SERVICE = "operations"
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS channels (
-    id INTEGER PRIMARY KEY,
-    code TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS countries (
-    id INTEGER PRIMARY KEY,
-    code TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS categories (
-    id INTEGER PRIMARY KEY,
-    code TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS auth_requests (
-    id INTEGER PRIMARY KEY,
-    card_id INTEGER NOT NULL,
-    amount TEXT NOT NULL,
-    currency TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    result TEXT NOT NULL,
-    device_summary TEXT NOT NULL,
-    merchant_summary TEXT NOT NULL,
-    external_verdict TEXT,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS operations (
-    id INTEGER PRIMARY KEY,
-    card_id INTEGER NOT NULL,
-    auth_request_id INTEGER REFERENCES auth_requests(id),
-    channel_id INTEGER NOT NULL REFERENCES channels(id),
-    country_id INTEGER NOT NULL REFERENCES countries(id),
-    category_id INTEGER REFERENCES categories(id),
-    amount TEXT NOT NULL,
-    currency TEXT NOT NULL,
-    recipient TEXT NOT NULL,
-    limit_checked INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-);
-"""
-
-SEED = """
-INSERT INTO channels (id, code, name) VALUES
-    (1, 'internet', 'интернет'),
-    (2, 'pos', 'терминал'),
-    (3, 'atm', 'банкомат'),
-    (4, 'transfer', 'перевод');
-INSERT INTO countries (id, code, name) VALUES
-    (1, 'BY', 'Беларусь'),
-    (2, 'PL', 'Польша');
-INSERT INTO categories (id, code, name) VALUES
-    (1, '5411', 'продукты'),
-    (2, '7995', 'азартные игры');
-INSERT INTO auth_requests (
-    id, card_id, amount, currency, mode, result, device_summary, merchant_summary, external_verdict, created_at
-) VALUES (
-    1, 1, '86.40', 'BYN', 'frictionless', 'успех',
-    'браузер Chrome, устройство уже встречалось',
-    'учётная запись магазина старше года',
-    'низкий риск платёжной системы',
-    '2026-03-11T09:40:00'
-);
-INSERT INTO operations (
-    id, card_id, auth_request_id, channel_id, country_id, category_id,
-    amount, currency, recipient, limit_checked, created_at
-) VALUES
-    (1, 1, 1, 1, 1, 1, '86.40', 'BYN', 'Магазин «Соседи»', 1, '2026-03-11T09:40:12'),
-    (2, 2, NULL, 3, 2, NULL, '500.00', 'BYN', 'Банкомат, Варшава', 1, '2026-03-12T10:02:00');
-"""
+SCHEMA = read_sql("operations.sql")
+SEED = read_sql("operations_seed.sql")
 
 
 def ensure() -> None:
@@ -172,3 +103,92 @@ def get_operation(operation_id: int) -> Operation:
         f"Операция {operation_id} не найдена",
     )
     return Operation(**dict(row))
+
+
+def find_dictionary(table: str, code: str) -> DictionaryItem | None:
+    ensure()
+    with session(SERVICE) as connection:
+        row = connection.execute(f"SELECT * FROM {table} WHERE code = ?", (code,)).fetchone()
+    if row is None:
+        return None
+    return DictionaryItem(**dict(row))
+
+
+def references(column: str, item_id: int) -> int:
+    ensure()
+    with session(SERVICE) as connection:
+        return connection.execute(
+            f"SELECT COUNT(*) FROM operations WHERE {column} = ?",
+            (item_id,),
+        ).fetchone()[0]
+
+
+def insert_dictionary(table: str, code: str, name: str) -> DictionaryItem:
+    with session(SERVICE) as connection:
+        exists = connection.execute(f"SELECT id FROM {table} WHERE code = ?", (code,)).fetchone()
+        if exists is not None:
+            raise BusinessError("Такое значение справочника уже есть")
+        new_id = connection.execute(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {table}").fetchone()[0]
+        connection.execute(
+            f"INSERT INTO {table} (id, code, name) VALUES (?, ?, ?)",
+            (new_id, code, name),
+        )
+    return DictionaryItem(id=new_id, code=code, name=name)
+
+
+def delete_dictionary(table: str, item_id: int) -> None:
+    with session(SERVICE) as connection:
+        row = connection.execute(f"SELECT id FROM {table} WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise NotFoundError("Значение справочника не найдено")
+        connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
+
+
+def register(operation: dict, auth_request: dict | None) -> Operation:
+    with session(SERVICE) as connection:
+        auth_id = None
+        if auth_request is not None:
+            auth_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM auth_requests").fetchone()[0]
+            connection.execute(
+                """
+                INSERT INTO auth_requests (
+                    id, card_id, amount, currency, mode, result, device_summary,
+                    merchant_summary, external_verdict, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    auth_id,
+                    auth_request["card_id"],
+                    auth_request["amount"],
+                    auth_request["currency"],
+                    auth_request["mode"],
+                    auth_request["result"],
+                    auth_request["device_summary"],
+                    auth_request["merchant_summary"],
+                    auth_request["external_verdict"],
+                    auth_request["created_at"],
+                ),
+            )
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM operations").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO operations (
+                id, card_id, auth_request_id, channel_id, country_id, category_id,
+                amount, currency, recipient, limit_checked, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id,
+                operation["card_id"],
+                auth_id,
+                operation["channel_id"],
+                operation["country_id"],
+                operation["category_id"],
+                operation["amount"],
+                operation["currency"],
+                operation["recipient"],
+                operation["limit_checked"],
+                operation["created_at"],
+            ),
+        )
+    return get_operation(new_id)

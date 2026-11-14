@@ -1,53 +1,12 @@
+from db.scripts import read_sql
 from shared.db import session
-from shared.errors import NotFoundError
+from shared.errors import BusinessError, NotFoundError
 
 from .models import Block, Card, Client, Holder
 
 SERVICE = "cards"
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS clients (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS holders (
-    id INTEGER PRIMARY KEY,
-    client_id INTEGER NOT NULL REFERENCES clients(id),
-    full_name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cards (
-    id INTEGER PRIMARY KEY,
-    client_id INTEGER NOT NULL REFERENCES clients(id),
-    holder_id INTEGER NOT NULL REFERENCES holders(id),
-    masked_pan TEXT NOT NULL,
-    expiry TEXT NOT NULL,
-    card_type TEXT NOT NULL,
-    payment_system TEXT NOT NULL,
-    status TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS blocks (
-    id INTEGER PRIMARY KEY,
-    card_id INTEGER NOT NULL REFERENCES cards(id),
-    incident_id INTEGER NOT NULL,
-    decision_id INTEGER NOT NULL,
-    user_id INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    blocked_at TEXT NOT NULL
-);
-"""
-
-SEED = """
-INSERT INTO clients (id, name) VALUES
-    (1, 'ОАО «Торгсервис»');
-INSERT INTO holders (id, client_id, full_name) VALUES
-    (1, 1, 'Иванов Иван Иванович'),
-    (2, 1, 'Петрова Анна Сергеевна');
-INSERT INTO cards (id, client_id, holder_id, masked_pan, expiry, card_type, payment_system, status) VALUES
-    (1, 1, 1, '2200********1234', '2028-11', 'дебетовая', 'БЕЛКАРТ', 'действует'),
-    (2, 1, 2, '9112********5678', '2027-04', 'кредитная', 'Visa', 'заблокирована');
-INSERT INTO blocks (id, card_id, incident_id, decision_id, user_id, reason, blocked_at) VALUES
-    (1, 2, 1, 1, 2, 'подтверждённое мошенничество', '2026-03-12T10:15:00');
-"""
+SCHEMA = read_sql("cards.sql")
+SEED = read_sql("cards_seed.sql")
 
 
 def ensure() -> None:
@@ -111,3 +70,24 @@ def get_card(card_id: int) -> Card:
 def list_blocks(card_id: int) -> list[Block]:
     rows = _all("SELECT * FROM blocks WHERE card_id = ? ORDER BY id", (card_id,))
     return [Block(**dict(row)) for row in rows]
+
+
+def block_card(card_id: int, incident_id: int, decision_id: int, user_id: int, reason: str, blocked_at: str) -> Block:
+    if not reason.strip():
+        raise BusinessError("Укажите причину блокировки")
+    with session(SERVICE) as connection:
+        card = connection.execute("SELECT status FROM cards WHERE id = ?", (card_id,)).fetchone()
+        if card is None:
+            raise NotFoundError(f"Карточка {card_id} не найдена")
+        if card["status"] == "заблокирована":
+            raise BusinessError("Карточка уже заблокирована")
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM blocks").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO blocks (id, card_id, incident_id, decision_id, user_id, reason, blocked_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (new_id, card_id, incident_id, decision_id, user_id, reason.strip(), blocked_at),
+        )
+        connection.execute("UPDATE cards SET status = 'заблокирована' WHERE id = ?", (card_id,))
+    return list_blocks(card_id)[-1]

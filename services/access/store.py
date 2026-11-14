@@ -1,38 +1,22 @@
+import hashlib
+import hmac
+
+from db.scripts import read_sql
 from shared.db import session
-from shared.errors import NotFoundError
+from shared.errors import BusinessError, NotFoundError
 
 from .models import AuditRecord, User
 
 SERVICE = "access"
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY,
-    login TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    role TEXT NOT NULL,
-    status TEXT NOT NULL,
-    full_name TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS audit_records (
-    id INTEGER PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    action TEXT NOT NULL,
-    object_type TEXT NOT NULL,
-    object_id INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-);
-"""
-
-SEED = """
-INSERT INTO users (id, login, password_hash, role, status, full_name) VALUES
-    (1, 'operator', 'sha256:not-a-password', 'оператор', 'действует', 'Сидорова Мария'),
-    (2, 'analyst', 'sha256:not-a-password', 'аналитик', 'действует', 'Ковалёв Пётр'),
-    (3, 'head', 'sha256:not-a-password', 'руководитель', 'действует', 'Новик Елена'),
-    (4, 'admin', 'sha256:not-a-password', 'администратор', 'действует', 'Гриб Алексей');
-INSERT INTO audit_records (id, user_id, action, object_type, object_id, created_at) VALUES
-    (1, 3, 'утвердил правило', 'правило', 1, '2026-02-02T09:00:00');
-"""
+SCHEMA = read_sql("access.sql")
+SEED = read_sql("access_seed.sql")
+_PLACEHOLDER = "sha256:not-a-password"
+_DEMO = {
+    "operator": hashlib.sha256(b"operator").hexdigest(),
+    "analyst": hashlib.sha256(b"analyst").hexdigest(),
+    "head": hashlib.sha256(b"head").hexdigest(),
+    "admin": hashlib.sha256(b"admin").hexdigest(),
+}
 
 
 def ensure() -> None:
@@ -41,6 +25,16 @@ def ensure() -> None:
         count = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             connection.executescript(SEED)
+        else:
+            for login, digest in _DEMO.items():
+                connection.execute(
+                    """
+                    UPDATE users
+                    SET password_hash = ?
+                    WHERE login = ? AND password_hash = ?
+                    """,
+                    (digest, login, _PLACEHOLDER),
+                )
 
 
 def _one(sql: str, params: tuple, message: str):
@@ -58,13 +52,93 @@ def _all(sql: str, params: tuple = ()):
         return connection.execute(sql, params).fetchall()
 
 
+_USER_COLUMNS = "id, login, role, status, full_name"
+
+
 def list_users() -> list[User]:
-    return [User(**dict(row)) for row in _all("SELECT * FROM users ORDER BY id")]
+    return [User(**dict(row)) for row in _all(f"SELECT {_USER_COLUMNS} FROM users ORDER BY id")]
+
+
+def authenticate(login: str, password_hash: str) -> User:
+    ensure()
+    with session(SERVICE) as connection:
+        row = connection.execute(
+            f"SELECT {_USER_COLUMNS}, password_hash FROM users WHERE login = ?",
+            (login.strip(),),
+        ).fetchone()
+    stored = "" if row is None else row["password_hash"]
+    if row is None or len(stored) != len(password_hash) or not hmac.compare_digest(stored, password_hash):
+        raise BusinessError("Неверный логин или пароль")
+    if row["status"] != "действует":
+        raise BusinessError("Учётная запись отключена")
+    data = dict(row)
+    data.pop("password_hash")
+    return User(**data)
 
 
 def get_user(user_id: int) -> User:
-    row = _one("SELECT * FROM users WHERE id = ?", (user_id,), f"Пользователь {user_id} не найден")
+    row = _one(
+        f"SELECT {_USER_COLUMNS} FROM users WHERE id = ?",
+        (user_id,),
+        f"Пользователь {user_id} не найден",
+    )
     return User(**dict(row))
+
+
+def count_active(role: str) -> int:
+    ensure()
+    with session(SERVICE) as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM users WHERE role = ? AND status = 'действует'",
+            (role,),
+        ).fetchone()[0]
+
+
+def insert_user(login: str, password_hash: str, role: str, status: str, full_name: str) -> User:
+    with session(SERVICE) as connection:
+        taken = connection.execute("SELECT id FROM users WHERE login = ?", (login,)).fetchone()
+        if taken is not None:
+            raise BusinessError("Логин уже есть")
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM users").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO users (id, login, password_hash, role, status, full_name)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (new_id, login, password_hash, role, status, full_name),
+        )
+    return get_user(new_id)
+
+
+def update_user(user_id: int, role: str, full_name: str) -> User:
+    get_user(user_id)
+    with session(SERVICE) as connection:
+        connection.execute(
+            "UPDATE users SET role = ?, full_name = ? WHERE id = ?",
+            (role, full_name, user_id),
+        )
+    return get_user(user_id)
+
+
+def set_status(user_id: int, status: str) -> User:
+    get_user(user_id)
+    with session(SERVICE) as connection:
+        connection.execute("UPDATE users SET status = ? WHERE id = ?", (status, user_id))
+    return get_user(user_id)
+
+
+def insert_audit(user_id: int, action: str, object_type: str, object_id: int, created_at: str) -> AuditRecord:
+    with session(SERVICE) as connection:
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM audit_records").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO audit_records (id, user_id, action, object_type, object_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (new_id, user_id, action, object_type, object_id, created_at),
+        )
+        row = connection.execute("SELECT * FROM audit_records WHERE id = ?", (new_id,)).fetchone()
+    return AuditRecord(**dict(row))
 
 
 def list_audit(user_id: int | None = None) -> list[AuditRecord]:

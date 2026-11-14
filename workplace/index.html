@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мониторинг операций по картам</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login-view" class="login-wrap">
+    <form id="login-form" class="card">
+      <h1>Мониторинг операций по банковским картам</h1>
+      <p class="muted">Рабочее место службы мониторинга банка-эмитента. Держатель карточки сюда не входит.</p>
+      <label><span>Логин</span><input name="login" autocomplete="username" required></label>
+      <label><span>Пароль</span><input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Войти</button>
+      <p id="login-error" class="message error hidden"></p>
+      <div class="stand">
+        <div>Стенд: operator / operator, analyst / analyst, head / head, admin / admin.</div>
+        <p><a class="secondary" href="/simulator">Имитатор внешнего контура</a></p>
+      </div>
+    </form>
+  </div>
+
+  <div id="app-view" class="shell hidden">
+    <header class="top">
+      <div>
+        <strong id="who"></strong>
+        <div class="muted" id="role"></div>
+      </div>
+      <button type="button" id="logout" class="secondary">Выйти</button>
+    </header>
+    <nav id="nav"></nav>
+    <main>
+      <p id="message" class="message hidden"></p>
+
+      <section id="page-queue" class="hidden">
+        <h2>Очередь инцидентов</h2>
+        <form id="queue-filter" class="filters">
+          <label><span>Поиск</span><input name="search" placeholder="получатель или маска"></label>
+          <label><span>Статус</span>
+            <select name="status">
+              <option value="">все</option>
+              <option>открыт</option>
+              <option>запрос сведений</option>
+              <option>ложное срабатывание</option>
+              <option>подтверждённое мошенничество</option>
+            </select>
+          </label>
+          <label><span>Канал</span><select name="channelCode"><option value="">все</option></select></label>
+          <label><span>Сумма от</span><input name="minAmount" inputmode="decimal"></label>
+          <label><span>Сумма до</span><input name="maxAmount" inputmode="decimal"></label>
+          <label><span>Сортировка</span>
+            <select name="sortBy">
+              <option value="detectedAt">время выявления</option>
+              <option value="amount">сумма</option>
+              <option value="score">показатель</option>
+            </select>
+          </label>
+          <label><span>Порядок</span>
+            <select name="descending">
+              <option value="true">по убыванию</option>
+              <option value="false">по возрастанию</option>
+            </select>
+          </label>
+          <button type="submit">Показать</button>
+        </form>
+        <div id="queue-table" class="table-wrap"></div>
+        <form id="queue-action" class="card hidden" style="margin-top: 1rem;">
+          <h2 id="action-title">Решение</h2>
+          <label id="outcome-field"><span>Итог</span>
+            <select name="outcome">
+              <option>ложное срабатывание</option>
+              <option>подтверждённое мошенничество</option>
+              <option>запрос сведений</option>
+            </select>
+          </label>
+          <label id="comment-field"><span>Комментарий</span><textarea name="comment" required></textarea></label>
+          <div class="actions">
+            <button type="submit" id="release-button">Снять приостановку</button>
+            <button type="button" id="review-button">Зафиксировать решение</button>
+            <button type="button" id="block-button">Заблокировать карточку</button>
+            <button type="button" id="open-card" class="secondary">Открыть карточку</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="page-card" class="hidden">
+        <h2>Карточка операции</h2>
+        <form id="card-form" class="filters">
+          <label><span>Номер операции</span><input name="id" inputmode="numeric" required></label>
+          <button type="submit">Открыть</button>
+        </form>
+        <div id="card-body"></div>
+      </section>
+
+      <section id="page-rules" class="hidden">
+        <h2>Правила оценки</h2>
+        <div id="rules-table" class="table-wrap"></div>
+        <form id="draft-form" class="card hidden" style="margin-top: 1rem;">
+          <h2>Проект правила</h2>
+          <p class="muted">Пока правило в состоянии «проект», показатель оно не меняет. Утверждает руководитель.</p>
+          <label><span>Условие</span><input name="condition" required></label>
+          <div class="form-grid">
+            <label><span>Вес</span><input name="scoreWeight" inputmode="numeric" required></label>
+            <label><span>Инциденты-основания</span><input name="incidentIds" placeholder="1, 2" required></label>
+            <label><span>Сумма от</span><input name="minAmount"></label>
+            <label><span>Валюта суммы</span><input name="amountCurrency" placeholder="BYN"></label>
+            <label><span>Страна исключение</span><input name="countryNot" placeholder="BY"></label>
+            <label><span>Код категории</span><input name="categoryCode" placeholder="7995"></label>
+          </div>
+          <button type="submit">Сохранить проект</button>
+        </form>
+      </section>
+
+      <section id="page-report" class="hidden">
+        <h2>Отчёт по решениям</h2>
+        <form id="report-form" class="filters">
+          <label><span>Канал</span><select name="channelCode"><option value="">все</option></select></label>
+          <button type="submit">Собрать</button>
+        </form>
+        <div id="report-body"></div>
+      </section>
+
+      <section id="page-threshold" class="hidden">
+        <h2>Порог оператора</h2>
+        <p id="threshold-current" class="muted"></p>
+        <form id="threshold-form" class="filters">
+          <label><span>Сумма</span><input name="amount" inputmode="decimal" required></label>
+          <label><span>Валюта</span><input name="currency" required></label>
+          <button type="submit">Сохранить</button>
+        </form>
+      </section>
+
+      <section id="page-staff" class="hidden">
+        <h2>Сотрудники</h2>
+        <div id="staff-table" class="table-wrap"></div>
+        <form id="staff-form" class="card" style="margin-top: 1rem;">
+          <h2>Новая учётная запись</h2>
+          <div class="form-grid">
+            <label><span>Логин</span><input name="login" required></label>
+            <label><span>Пароль</span><input name="password" type="password" required></label>
+            <label><span>Имя</span><input name="fullName" required></label>
+            <label><span>Роль</span>
+              <select name="role">
+                <option>оператор</option>
+                <option>аналитик</option>
+                <option>руководитель</option>
+                <option>администратор</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit">Создать</button>
+        </form>
+      </section>
+
+      <section id="page-dictionaries" class="hidden">
+        <h2>Справочники</h2>
+        <div id="dictionary-lists" class="split"></div>
+        <form id="dictionary-form" class="card" style="margin-top: 1rem;">
+          <h2>Новое значение</h2>
+          <div class="form-grid">
+            <label><span>Справочник</span>
+              <select name="kind">
+                <option value="channel">канал</option>
+                <option value="country">страна</option>
+                <option value="category">категория получателя</option>
+              </select>
+            </label>
+            <label><span>Код</span><input name="code" required></label>
+            <label><span>Наименование</span><input name="name" required></label>
+          </div>
+          <button type="submit">Добавить</button>
+        </form>
+      </section>
+
+      <section id="page-audit" class="hidden">
+        <h2>Журнал действий</h2>
+        <div id="audit-table" class="table-wrap"></div>
+      </section>
+    </main>
+  </div>
+  <script src="/api.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Имитатор внешнего контура</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="login-wrap">
+    <form id="simulator-form" class="card">
+      <h1>Имитатор внешнего контура</h1>
+      <p class="muted">Сообщение вместо процессинга и контура аутентификации. Режим интернет-аутентификации приходит как вход, а не как команда заблокировать карточку.</p>
+      <label><span>Карточка</span><select name="cardId" required></select></label>
+      <div class="form-grid">
+        <label><span>Канал</span><select name="channelCode" required></select></label>
+        <label><span>Страна</span><select name="countryCode" required></select></label>
+        <label><span>Категория</span><select name="categoryCode"><option value="">нет</option></select></label>
+        <label><span>Сумма</span><input name="amount" inputmode="decimal" required></label>
+        <label><span>Валюта</span><input name="currency" value="BYN" required></label>
+      </div>
+      <label><span>Получатель</span><input name="recipient" required></label>
+      <label><span>Лимит проверен процессингом</span>
+        <select name="limitChecked"><option value="true">да</option><option value="false">нет</option></select>
+      </label>
+      <div id="internet-fields" class="hidden">
+        <label><span>Режим аутентификации</span>
+          <select name="authMode">
+            <option>frictionless</option>
+            <option>challenge</option>
+            <option>отказ</option>
+          </select>
+        </label>
+        <label><span>Результат аутентификации</span><input name="authResult" value="успех"></label>
+        <label><span>Устройство и браузер</span><input name="deviceSummary"></label>
+        <label><span>Данные покупателя у магазина</span><input name="merchantSummary"></label>
+        <label><span>Вердикт платёжной системы</span><input name="externalVerdict"></label>
+      </div>
+      <div class="actions">
+        <button type="submit">Отправить сообщение</button>
+        <a class="secondary" href="/">К рабочему месту</a>
+      </div>
+      <p id="simulator-message" class="message hidden"></p>
+      <div id="simulator-result"></div>
+    </form>
+  </div>
+  <script src="/api.js"></script>
+  <script src="/simulator.js"></script>
+</body>
+</html>

@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from graphql_api.clients.mocks import build_clients
-from shared.errors import NotFoundError
+from graphql_api.clients.stubs import build_clients
+from shared.errors import BusinessError, NotFoundError
 
 CLIENTS = build_clients()
 STOPPED = {"приостановка", "отклонение", "отказ"}
@@ -51,11 +51,13 @@ class IncidentQueueItem:
     detected_at: str
     amount: str
     currency: str
+    channel_code: str
     channel_name: str
     recipient: str
     score: int
     recommendation: str
     masked_pan: str
+    operation_id: int | None
 
 
 @dataclass(frozen=True)
@@ -97,20 +99,108 @@ class RuleView:
 
 
 @dataclass(frozen=True)
+class MoneyTotal:
+    currency: str
+    amount: str
+
+
+@dataclass(frozen=True)
+class ActionResult:
+    message: str
+
+
+@dataclass(frozen=True)
+class StaffView:
+    id: int
+    login: str
+    role: str
+    status: str
+    full_name: str
+
+
+@dataclass(frozen=True)
+class DictionaryView:
+    id: int
+    code: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Dictionaries:
+    channels: list[DictionaryView]
+    countries: list[DictionaryView]
+    categories: list[DictionaryView]
+
+
+@dataclass(frozen=True)
+class MonitoredCard:
+    id: int
+    masked_pan: str
+    status: str
+    payment_system: str
+    holder_name: str
+    card_type: str
+
+
+@dataclass(frozen=True)
+class ThresholdView:
+    amount: str
+    currency: str
+
+
+@dataclass(frozen=True)
+class AuditView:
+    id: int
+    action: str
+    object_type: str
+    object_id: int
+    created_at: str
+    user_name: str
+
+
+@dataclass(frozen=True)
 class Report:
     incident_count: int
-    stopped_amount: str
-    currency: str
+    stopped_amounts: list[MoneyTotal]
     false_positive_share: str | None
     notice: str | None
     channel_name: str | None
     fired_rules: list[FiredRule]
 
 
-def incident_queue() -> list[IncidentQueueItem]:
+def incident_queue(
+    status: str | None = None,
+    channel_code: str | None = None,
+    min_amount: str | None = None,
+    max_amount: str | None = None,
+    sort_by: str = "detectedAt",
+    descending: bool = True,
+    search: str | None = None,
+) -> list[IncidentQueueItem]:
+    keys = {
+        "detectedAt": lambda item: item.detected_at,
+        "amount": lambda item: Decimal(item.amount),
+        "score": lambda item: item.score,
+    }
+    if sort_by not in keys:
+        raise BusinessError("Сортировка возможна по detectedAt, amount или score")
     items = []
     for incident in CLIENTS.incidents.list_incidents():
         facts = _incident_facts(incident)
+        if status is not None and incident.status != status:
+            continue
+        if channel_code is not None and facts["channel_code"] != channel_code:
+            continue
+        amount = Decimal(facts["amount"])
+        if min_amount is not None and amount < Decimal(min_amount):
+            continue
+        if max_amount is not None and amount > Decimal(max_amount):
+            continue
+        if search is not None and search.strip():
+            needle = search.casefold().strip()
+            haystack = f"{facts['recipient']} {facts['card'].masked_pan}".casefold()
+            if needle not in haystack:
+                continue
         items.append(
             IncidentQueueItem(
                 id=incident.id,
@@ -118,14 +208,16 @@ def incident_queue() -> list[IncidentQueueItem]:
                 detected_at=incident.detected_at,
                 amount=facts["amount"],
                 currency=facts["currency"],
+                channel_code=facts["channel_code"],
                 channel_name=facts["channel_name"],
                 recipient=facts["recipient"],
                 score=facts["assessment"].score,
                 recommendation=facts["assessment"].recommendation,
                 masked_pan=facts["card"].masked_pan,
+                operation_id=facts["operation_id"],
             )
         )
-    return items
+    return sorted(items, key=keys[sort_by], reverse=descending)
 
 
 def get_operation_card(operation_id: int) -> OperationCard:
@@ -177,8 +269,8 @@ def get_operation_card(operation_id: int) -> OperationCard:
     )
 
 
-def list_rules() -> list[RuleView]:
-    return [_rule_view(item) for item in CLIENTS.risk.list_rules()]
+def list_rules(state: str | None = None) -> list[RuleView]:
+    return [_rule_view(item) for item in CLIENTS.risk.list_rules(state)]
 
 
 def get_rule(rule_id: int) -> RuleView:
@@ -198,27 +290,28 @@ def build_report(channel_code: str | None = None) -> Report:
     if not included:
         return Report(
             incident_count=0,
-            stopped_amount="0.00",
-            currency="BYN",
+            stopped_amounts=[],
             false_positive_share=None,
             notice="За период нет инцидентов",
             channel_name=channel_name,
             fired_rules=[],
         )
     false_count = sum(1 for incident, _facts in included if incident.status == "ложное срабатывание")
-    stopped = Decimal("0.00")
-    currency = included[0][1]["currency"]
+    totals: dict[str, Decimal] = {}
     fired: dict[int, FiredRule] = {}
     for incident, facts in included:
         if incident.status != "ложное срабатывание" and facts["assessment"].recommendation in STOPPED:
-            stopped += Decimal(facts["amount"])
+            currency = facts["currency"]
+            totals[currency] = totals.get(currency, Decimal("0.00")) + Decimal(facts["amount"])
         for rule in _fired_rules(facts["assessment"].id):
             fired[rule.id] = rule
     share = (Decimal(false_count) / Decimal(len(included))).quantize(Decimal("0.01"))
     return Report(
         incident_count=len(included),
-        stopped_amount=f"{stopped.quantize(Decimal('0.01'))}",
-        currency=currency,
+        stopped_amounts=[
+            MoneyTotal(currency=code, amount=f"{amount.quantize(Decimal('0.01'))}")
+            for code, amount in sorted(totals.items())
+        ],
         false_positive_share=f"{share}",
         notice=None,
         channel_name=channel_name,
@@ -236,29 +329,31 @@ def _incident_facts(incident) -> dict:
             "assessment": assessment,
             "amount": operation.amount,
             "currency": operation.currency,
+            "channel_code": channel.code,
             "channel_name": channel.name,
             "recipient": operation.recipient,
             "card": card,
+            "operation_id": operation.id,
         }
     if assessment.subject_type == "запрос аутентификации":
         request = CLIENTS.operations.get_auth_request(assessment.subject_id)
         card = CLIENTS.cards.get_card(request.card_id)
+        linked = CLIENTS.operations.find_operation_by_auth_request(request.id)
         return {
             "assessment": assessment,
             "amount": request.amount,
             "currency": request.currency,
+            "channel_code": "internet",
             "channel_name": "интернет",
             "recipient": request.merchant_summary,
             "card": card,
+            "operation_id": None if linked is None else linked.id,
         }
     raise NotFoundError(f"Оценка {assessment.id} не связана с операцией или запросом аутентификации")
 
 
 def _incident_for_assessment(assessment_id: int):
-    for incident in CLIENTS.incidents.list_incidents():
-        if incident.assessment_id == assessment_id:
-            return incident
-    return None
+    return CLIENTS.incidents.find_by_assessment(assessment_id)
 
 
 def _fired_rules(assessment_id: int) -> list[FiredRule]:
@@ -340,4 +435,230 @@ def _channel_by_code(code: str):
         if channel.code == code:
             return channel
     raise NotFoundError(f"Канал {code} не найден")
+
+
+def _actor(actor_id: int, role: str):
+    user = CLIENTS.access.get_user(actor_id)
+    if user.status != "действует":
+        raise BusinessError("Учётная запись отключена")
+    if user.role != role:
+        raise BusinessError("Сессия недействительна. Войдите снова")
+    return user
+
+
+def current_user(user_id: int, role: str) -> StaffView:
+    return StaffView(**_actor(user_id, role).__dict__)
+
+
+def _queue_item(incident_id: int) -> IncidentQueueItem:
+    for item in incident_queue():
+        if item.id == incident_id:
+            return item
+    raise NotFoundError(f"Инцидент {incident_id} не найден")
+
+
+def receive_operation(
+    card_id: int,
+    channel_code: str,
+    country_code: str,
+    amount: str,
+    currency: str,
+    recipient: str,
+    limit_checked: bool,
+    category_code: str | None = None,
+    auth_mode: str | None = None,
+    auth_result: str | None = None,
+    device_summary: str | None = None,
+    merchant_summary: str | None = None,
+    external_verdict: str | None = None,
+) -> OperationCard:
+    card = CLIENTS.cards.get_card(card_id)
+    operation = CLIENTS.operations.register_operation(
+        card_id=card_id,
+        channel_code=channel_code,
+        country_code=country_code,
+        category_code=category_code,
+        amount=amount,
+        currency=currency,
+        recipient=recipient,
+        limit_checked=limit_checked,
+        auth_mode=auth_mode,
+        auth_result=auth_result,
+        device_summary=device_summary,
+        merchant_summary=merchant_summary,
+        external_verdict=external_verdict,
+    )
+    assessment = CLIENTS.risk.assess(
+        subject_type="операция",
+        subject_id=operation.id,
+        amount=operation.amount,
+        currency=operation.currency,
+        country_code=country_code,
+        category_code=category_code,
+        card_status=card.status,
+    )
+    if assessment.recommendation in STOPPED:
+        CLIENTS.incidents.open_incident(assessment.id, assessment.created_at)
+    return get_operation_card(operation.id)
+
+
+def release_suspension(current, incident_id: int, comment: str) -> IncidentQueueItem:
+    actor = _actor(current.id, current.role)
+    incident = CLIENTS.incidents.get_incident(incident_id)
+    facts = _incident_facts(incident)
+    threshold = CLIENTS.risk.current_threshold()
+    CLIENTS.incidents.release(
+        incident_id=incident_id,
+        user_id=actor.id,
+        actor_role=actor.role,
+        comment=comment,
+        amount=facts["amount"],
+        amount_currency=facts["currency"],
+        threshold_amount=threshold.amount,
+        threshold_currency=threshold.currency,
+    )
+    CLIENTS.access.add_audit(actor.id, "снял приостановку", "инцидент", incident_id)
+    return _queue_item(incident_id)
+
+
+def review_incident(current, incident_id: int, outcome: str, comment: str) -> IncidentQueueItem:
+    actor = _actor(current.id, current.role)
+    CLIENTS.incidents.review(incident_id, actor.id, actor.role, outcome, comment)
+    CLIENTS.access.add_audit(actor.id, "зафиксировал решение", "инцидент", incident_id)
+    return _queue_item(incident_id)
+
+
+def block_card(current, incident_id: int) -> ActionResult:
+    actor = _actor(current.id, current.role)
+    if actor.role != "аналитик":
+        raise BusinessError("Блокировку карточки выполняет аналитик")
+    decision = CLIENTS.incidents.latest_decision(incident_id)
+    if decision is None or decision.outcome != "подтверждённое мошенничество":
+        raise BusinessError("Блокировка возможна только после подтверждённого мошенничества")
+    incident = CLIENTS.incidents.get_incident(incident_id)
+    card = _incident_facts(incident)["card"]
+    CLIENTS.cards.block_card(card.id, incident.id, decision.id, actor.id, decision.comment)
+    CLIENTS.access.add_audit(actor.id, "заблокировал карточку", "карточка", card.id)
+    return ActionResult(message="Карточка заблокирована")
+
+
+def draft_rule(current, condition: str, score_weight: int, incident_ids: list[int], min_amount: str | None = None, amount_currency: str | None = None, country_not: str | None = None, category_code: str | None = None) -> RuleView:
+    actor = _actor(current.id, current.role)
+    CLIENTS.incidents.require_confirmed(incident_ids)
+    rule = CLIENTS.risk.draft_rule(
+        actor.role,
+        actor.id,
+        condition,
+        score_weight,
+        incident_ids,
+        min_amount,
+        amount_currency,
+        country_not,
+        category_code,
+    )
+    CLIENTS.access.add_audit(actor.id, "создал проект правила", "правило", rule.id)
+    return _rule_view(rule)
+
+
+def decide_rule(current, rule_id: int, approved: bool) -> RuleView:
+    actor = _actor(current.id, current.role)
+    rule = CLIENTS.risk.decide_rule(rule_id, actor.id, actor.role, approved)
+    CLIENTS.access.add_audit(actor.id, "утвердил правило" if approved else "отклонил правило", "правило", rule.id)
+    return _rule_view(rule)
+
+
+def set_threshold(current, amount: str, currency: str) -> ActionResult:
+    actor = _actor(current.id, current.role)
+    CLIENTS.risk.set_threshold(actor.id, actor.role, amount, currency)
+    CLIENTS.access.add_audit(actor.id, "изменил порог", "порог", actor.id)
+    return ActionResult(message="Порог обновлён")
+
+
+def create_staff(current, login: str, password: str, role: str, full_name: str) -> StaffView:
+    actor = _actor(current.id, current.role)
+    user = CLIENTS.access.create_user(actor.id, login, password, role, full_name)
+    return StaffView(**user.__dict__)
+
+
+def update_staff(current, user_id: int, role: str, full_name: str) -> StaffView:
+    actor = _actor(current.id, current.role)
+    user = CLIENTS.access.update_user(actor.id, user_id, role, full_name)
+    return StaffView(**user.__dict__)
+
+
+def disable_staff(current, user_id: int) -> StaffView:
+    actor = _actor(current.id, current.role)
+    user = CLIENTS.access.disable_user(actor.id, user_id)
+    return StaffView(**user.__dict__)
+
+
+def add_dictionary(current, kind: str, code: str, name: str) -> ActionResult:
+    actor = _actor(current.id, current.role)
+    item = CLIENTS.operations.add_dictionary(actor.role, kind, code, name)
+    return ActionResult(message=f"Добавлено значение {item.code}")
+
+
+def remove_dictionary(current, kind: str, item_id: int) -> ActionResult:
+    actor = _actor(current.id, current.role)
+    item = CLIENTS.operations.remove_dictionary(actor.role, kind, item_id)
+    return ActionResult(message=f"Удалено значение {item.code}")
+
+
+def login(user_login: str, password: str) -> StaffView:
+    user = CLIENTS.access.authenticate(user_login, password)
+    return StaffView(**user.__dict__)
+
+
+def dictionaries() -> Dictionaries:
+    def view(item) -> DictionaryView:
+        return DictionaryView(id=item.id, code=item.code, name=item.name)
+
+    return Dictionaries(
+        channels=[view(item) for item in CLIENTS.operations.list_channels()],
+        countries=[view(item) for item in CLIENTS.operations.list_countries()],
+        categories=[view(item) for item in CLIENTS.operations.list_categories()],
+    )
+
+
+def monitored_cards() -> list[MonitoredCard]:
+    cards = []
+    for card in CLIENTS.cards.list_cards():
+        holder = CLIENTS.cards.get_holder(card.holder_id)
+        cards.append(
+            MonitoredCard(
+                id=card.id,
+                masked_pan=card.masked_pan,
+                status=card.status,
+                payment_system=card.payment_system,
+                holder_name=holder.full_name,
+                card_type=card.card_type,
+            )
+        )
+    return cards
+
+
+def operator_threshold() -> ThresholdView:
+    current = CLIENTS.risk.current_threshold()
+    return ThresholdView(amount=current.amount, currency=current.currency)
+
+
+def list_staff() -> list[StaffView]:
+    return [StaffView(**user.__dict__) for user in CLIENTS.access.list_users()]
+
+
+def audit_log(user_id: int | None = None) -> list[AuditView]:
+    views = []
+    for record in CLIENTS.access.list_audit(user_id):
+        user = CLIENTS.access.get_user(record.user_id)
+        views.append(
+            AuditView(
+                id=record.id,
+                action=record.action,
+                object_type=record.object_type,
+                object_id=record.object_id,
+                created_at=record.created_at,
+                user_name=user.full_name,
+            )
+        )
+    return views
 

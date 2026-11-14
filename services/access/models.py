@@ -5,7 +5,6 @@ from dataclasses import dataclass
 class User:
     id: int
     login: str
-    password_hash: str
     role: str
     status: str
     full_name: str

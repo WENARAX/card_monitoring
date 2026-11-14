@@ -1,33 +1,12 @@
+from db.scripts import read_sql
 from shared.db import session
-from shared.errors import NotFoundError
+from shared.errors import BusinessError, NotFoundError
 
 from .models import Decision, Incident
 
 SERVICE = "incidents"
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS incidents (
-    id INTEGER PRIMARY KEY,
-    assessment_id INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    detected_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS decisions (
-    id INTEGER PRIMARY KEY,
-    incident_id INTEGER NOT NULL REFERENCES incidents(id),
-    user_id INTEGER NOT NULL,
-    outcome TEXT NOT NULL,
-    comment TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-"""
-
-SEED = """
-INSERT INTO incidents (id, assessment_id, status, detected_at) VALUES
-    (1, 3, 'подтверждённое мошенничество', '2026-03-12T10:02:01');
-INSERT INTO decisions (id, incident_id, user_id, outcome, comment, created_at) VALUES
-    (1, 1, 2, 'подтверждённое мошенничество', 'Снятие в нетипичной стране выше обычного профиля', '2026-03-12T10:15:00');
-"""
+SCHEMA = read_sql("incidents.sql")
+SEED = read_sql("incidents_seed.sql")
 
 
 def ensure() -> None:
@@ -81,3 +60,45 @@ def get_decision(decision_id: int) -> Decision:
         f"Решение {decision_id} не найдено",
     )
     return Decision(**dict(row))
+
+
+def find_by_assessment(assessment_id: int) -> Incident | None:
+    ensure()
+    with session(SERVICE) as connection:
+        row = connection.execute(
+            "SELECT * FROM incidents WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return Incident(**dict(row))
+
+
+def insert_incident(assessment_id: int, detected_at: str) -> Incident:
+    with session(SERVICE) as connection:
+        existing = connection.execute(
+            "SELECT id FROM incidents WHERE assessment_id = ?",
+            (assessment_id,),
+        ).fetchone()
+        if existing is not None:
+            raise BusinessError("Инцидент по этой оценке уже открыт")
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM incidents").fetchone()[0]
+        connection.execute(
+            "INSERT INTO incidents (id, assessment_id, status, detected_at) VALUES (?, ?, 'открыт', ?)",
+            (new_id, assessment_id, detected_at),
+        )
+    return get_incident(new_id)
+
+
+def insert_decision(incident_id: int, user_id: int, outcome: str, comment: str, created_at: str) -> Decision:
+    with session(SERVICE) as connection:
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM decisions").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO decisions (id, incident_id, user_id, outcome, comment, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (new_id, incident_id, user_id, outcome, comment, created_at),
+        )
+        connection.execute("UPDATE incidents SET status = ? WHERE id = ?", (outcome, incident_id))
+    return get_decision(new_id)
