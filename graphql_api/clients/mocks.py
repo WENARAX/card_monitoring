@@ -1,5 +1,5 @@
-"""Имя сохранено для прежних импортов. Реализация — сетевая заглушка, не gRPC."""
+"""Прежнее имя модуля. Клиенты теперь вызывают сервисы по gRPC."""
 
-from graphql_api.clients.stubs import build_clients
+from graphql_api.clients.grpc_clients import build_clients
 
 __all__ = ["build_clients"]

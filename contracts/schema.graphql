@@ -119,6 +119,15 @@ type Mutation {
   """Руководитель утверждает или отклоняет проект"""
   decideRule(ruleId: Int!, approved: Boolean!): RuleViewType
 
+  """Аналитик готовит проект модели по закрытым инцидентам"""
+  trainModel(algorithm: String!): ScoreModelType
+
+  """Руководитель включает одну версию модели вместо правил"""
+  activateModel(modelId: Int!): ScoreModelType
+
+  """Руководитель возвращает расчёт к действующим правилам"""
+  useRules: ActionResultType
+
   """Руководитель задаёт порог оператора"""
   setThreshold(amount: String!, currency: String!): ActionResultType
 
@@ -149,6 +158,7 @@ type OperationCardType {
   authResult: String
   score: Int!
   recommendation: String!
+  scoreSource: String!
   firedRules: [FiredRuleType!]!
   decisions: [DecisionViewType!]!
   blocks: [BlockViewType!]!
@@ -181,6 +191,11 @@ type Query {
   """Карточки службы мониторинга. Полный номер не отдаётся"""
   monitoredCards: [MonitoredCardType!]!
 
+  """
+  Версии модели показателя. В расчёте участвует только одна со состоянием «действует»
+  """
+  scoreModels: [ScoreModelType!]!
+
   """Действующий порог суммы, до которого оператор снимает приостановку"""
   operatorThreshold: ThresholdType!
 
@@ -208,6 +223,15 @@ type RuleViewType {
   decidedAt: String
   authorName: String!
   approverName: String
+}
+
+type ScoreModelType {
+  id: Int!
+  algorithm: String!
+  state: String!
+  sampleCount: Int!
+  createdAt: String!
+  authorName: String!
 }
 
 type StaffType {

@@ -7,6 +7,7 @@ from shared.errors import BusinessError
 
 from services.incidents import store
 from services.incidents.models import Decision, Incident
+from shared.kafka_bus import publish_event
 
 CLOSED = {"ложное срабатывание", "подтверждённое мошенничество"}
 REVIEW = {"ложное срабатывание", "подтверждённое мошенничество", "запрос сведений"}
@@ -33,7 +34,9 @@ def find_by_assessment(assessment_id: int) -> Incident | None:
 
 
 def open_incident(assessment_id: int, detected_at: str) -> Incident:
-    return store.insert_incident(assessment_id, detected_at)
+    incident = store.insert_incident(assessment_id, detected_at)
+    publish_event("incident.opened", "инцидент", incident.id)
+    return incident
 
 
 def require_confirmed(incident_ids: list[int]) -> list[int]:
@@ -62,13 +65,15 @@ def release(incident_id: int, user_id: int, actor_role: str, comment: str, amoun
         raise BusinessError("Сумма операции и порог заданы в разных валютах. Сравнение невозможно")
     if Decimal(amount) > Decimal(threshold_amount):
         raise BusinessError("Сумма выше порога. Инцидент остаётся аналитику")
-    return store.insert_decision(
+    decision = store.insert_decision(
         incident_id,
         user_id,
         "ложное срабатывание",
         _require_comment(comment),
         datetime.now().isoformat(timespec="seconds"),
     )
+    publish_event("decision.recorded", "инцидент", incident_id, user_id)
+    return decision
 
 
 def review(incident_id: int, user_id: int, actor_role: str, outcome: str, comment: str) -> Decision:
@@ -79,13 +84,15 @@ def review(incident_id: int, user_id: int, actor_role: str, outcome: str, commen
     incident = store.get_incident(incident_id)
     if incident.status in CLOSED:
         raise BusinessError("Инцидент уже закрыт")
-    return store.insert_decision(
+    decision = store.insert_decision(
         incident_id,
         user_id,
         outcome,
         _require_comment(comment),
         datetime.now().isoformat(timespec="seconds"),
     )
+    publish_event("decision.recorded", "инцидент", incident_id, user_id)
+    return decision
 
 
 def latest_decision(incident_id: int) -> Decision | None:

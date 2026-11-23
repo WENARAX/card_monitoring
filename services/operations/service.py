@@ -7,6 +7,7 @@ from shared.errors import BusinessError, NotFoundError
 
 from services.operations import store
 from services.operations.models import AuthRequest, DictionaryItem, Operation
+from shared.kafka_bus import publish_event
 
 TABLES = {"channel": "channels", "country": "countries", "category": "categories"}
 COLUMN = {"channel": "channel_id", "country": "country_id", "category": "category_id"}
@@ -105,7 +106,7 @@ def register_operation(
         }
     elif auth_mode:
         raise BusinessError("Режим аутентификации относится только к интернет-операции")
-    return store.register(
+    operation = store.register(
         {
             "card_id": card_id,
             "channel_id": channel.id,
@@ -119,6 +120,8 @@ def register_operation(
         },
         auth,
     )
+    publish_event("operation.registered", "операция", operation.id)
+    return operation
 
 
 def add_dictionary(actor_role: str, kind: str, code: str, name: str) -> DictionaryItem:

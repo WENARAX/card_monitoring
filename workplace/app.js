@@ -1,3 +1,31 @@
+function tone(text) {
+  const tones = {
+    "открыт": "hold",
+    "приостановка": "hold",
+    "challenge": "hold",
+    "запрос сведений": "hold",
+    "проект": "hold",
+    "пропуск": "ok",
+    "frictionless": "ok",
+    "ложное срабатывание": "ok",
+    "действует": "ok",
+    "архив": "muted",
+    "успех": "ok",
+    "отклонение": "stop",
+    "отказ": "stop",
+    "подтверждённое мошенничество": "stop",
+    "заблокирована": "stop",
+    "отклонено": "muted",
+    "отключена": "muted",
+  };
+  return tones[text] || "neutral";
+}
+
+function badge(text) {
+  if (!text) return "нет";
+  return `<span class="badge" data-tone="${tone(text)}">${esc(text)}</span>`;
+}
+
 const PAGES = {
   оператор: [
     ["queue", "Очередь"],
@@ -7,11 +35,13 @@ const PAGES = {
     ["queue", "Очередь"],
     ["card", "Карточка операции"],
     ["rules", "Правила"],
+    ["model", "Модель"],
   ],
   руководитель: [
     ["queue", "Очередь"],
     ["card", "Карточка операции"],
     ["rules", "Правила"],
+    ["model", "Модель"],
     ["report", "Отчёт"],
     ["threshold", "Порог"],
   ],
@@ -65,6 +95,7 @@ function showPage(name) {
   const jobs = {
     queue: loadQueue,
     rules: loadRules,
+    model: loadModels,
     report: loadReport,
     threshold: loadThreshold,
     staff: loadStaff,
@@ -153,14 +184,14 @@ async function loadQueue() {
   const rows = data.incidentQueue.map((item) => `
     <tr data-id="${item.id}" data-operation="${item.operationId ?? ""}" data-status="${esc(item.status)}">
       <td>${item.id}</td>
-      <td>${esc(item.detectedAt)}</td>
+      <td>${esc(String(item.detectedAt).replace("T", " "))}</td>
       <td>${esc(item.channelName)}</td>
       <td>${esc(item.amount)} ${esc(item.currency)}</td>
       <td>${esc(item.recipient)}</td>
       <td>${esc(item.maskedPan)}</td>
-      <td>${item.score}</td>
-      <td>${esc(item.recommendation)}</td>
-      <td>${esc(item.status)}</td>
+      <td><span class="score">${item.score}</span></td>
+      <td>${badge(item.recommendation)}</td>
+      <td>${badge(item.status)}</td>
     </tr>`).join("");
   document.querySelector("#queue-table").innerHTML = `
     <table>
@@ -256,7 +287,7 @@ document.querySelector("#card-form").addEventListener("submit", async (event) =>
       `query ($id: Int!) {
         operationCard(id: $id) {
           id amount currency createdAt recipient limitChecked channelName countryName categoryName
-          maskedPan cardStatus paymentSystem holderName clientName authMode authResult score recommendation
+          maskedPan cardStatus paymentSystem holderName clientName authMode authResult score scoreSource recommendation
           firedRules { condition weight state }
           decisions { outcome comment createdAt authorName authorRole }
           blocks { reason blockedAt authorName authorRole }
@@ -296,17 +327,79 @@ function renderCard(card) {
       <dt>Страна</dt><dd>${esc(card.countryName)}</dd>
       <dt>Категория</dt><dd>${esc(card.categoryName || "нет")}</dd>
       <dt>Лимит проверен</dt><dd>${card.limitChecked ? "да" : "нет"}</dd>
-      <dt>Карточка</dt><dd>${esc(card.maskedPan)}, ${esc(card.paymentSystem)}, ${esc(card.cardStatus)}</dd>
+      <dt>Карточка</dt><dd>${esc(card.maskedPan)}, ${esc(card.paymentSystem)} ${badge(card.cardStatus)}</dd>
       <dt>Держатель</dt><dd>${esc(card.holderName)}</dd>
       <dt>Клиент</dt><dd>${esc(card.clientName)}</dd>
       <dt>Аутентификация</dt><dd>${card.authMode ? `${esc(card.authMode)}, ${esc(card.authResult)}` : "для этого канала шага нет"}</dd>
-      <dt>Показатель</dt><dd>${card.score}, ${esc(card.recommendation)}</dd>
+      <dt>Показатель</dt><dd><span class="score">${card.score}</span> ${badge(card.recommendation)}, источник: ${esc(card.scoreSource)}</dd>
       <dt>Сработавшие правила</dt><dd>${rules}</dd>
       <dt>Решения</dt><dd>${decisions}</dd>
       <dt>Блокировки</dt><dd>${blocks}</dd>
       <dt>Другие операции карточки</dt><dd>${history}</dd>
     </dl>`;
 }
+
+async function loadModels() {
+  const data = await gql(`{ scoreModels { id algorithm state sampleCount createdAt authorName } }`);
+  const head = user.role === "руководитель";
+  document.querySelector("#model-form").classList.toggle("hidden", user.role !== "аналитик");
+  document.querySelector("#use-rules").classList.toggle("hidden", user.role !== "руководитель");
+  document.querySelector("#model-table").innerHTML = `
+    <table>
+      <thead><tr><th>Версия</th><th>Алгоритм</th><th>Состояние</th><th>Инцидентов</th><th>Автор</th><th>Время</th><th></th></tr></thead>
+      <tbody>
+        ${data.scoreModels.length ? data.scoreModels.map((item) => `
+          <tr>
+            <td>${item.id}</td>
+            <td>${esc(item.algorithm)}</td>
+            <td>${badge(item.state)}</td>
+            <td>${item.sampleCount}</td>
+            <td>${esc(item.authorName)}</td>
+            <td>${esc(String(item.createdAt).replace("T", " "))}</td>
+            <td>${head && item.state === "проект" ? `<button type="button" data-model="${item.id}">Включить</button>` : ""}</td>
+          </tr>`).join("") : `<tr><td colspan="7">Проектов нет. Показатель считают правила.</td></tr>`}
+      </tbody>
+    </table>`;
+  document.querySelectorAll("[data-model]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await gql(
+          `mutation ($modelId: Int!) { activateModel(modelId: $modelId) { state } }`,
+          { modelId: Number(button.dataset.model) },
+        );
+        showMessage("Версия включена. Новые операции считает она, а не правила");
+        loadModels();
+      } catch (error) {
+        showMessage(error.message, true);
+      }
+    });
+  });
+}
+
+document.querySelector("#use-rules").addEventListener("click", async () => {
+  try {
+    const data = await gql(`mutation { useRules { message } }`);
+    showMessage(data.useRules.message);
+    loadModels();
+  } catch (error) {
+    showMessage(error.message, true);
+  }
+});
+
+document.querySelector("#model-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const algorithm = new FormData(event.target).get("algorithm");
+  try {
+    await gql(
+      `mutation ($algorithm: String!) { trainModel(algorithm: $algorithm) { id state } }`,
+      { algorithm },
+    );
+    showMessage("Проект сохранён. В показатель он войдёт после включения руководителем");
+    loadModels();
+  } catch (error) {
+    showMessage(error.message, true);
+  }
+});
 
 async function loadRules() {
   const data = await gql(`{ rules { id condition scoreWeight state createdAt decidedAt authorName approverName } }`);
@@ -320,7 +413,7 @@ async function loadRules() {
             <td>${rule.id}</td>
             <td>${esc(rule.condition)}</td>
             <td>${rule.scoreWeight}</td>
-            <td>${esc(rule.state)}</td>
+            <td>${badge(rule.state)}</td>
             <td>${esc(rule.authorName)}</td>
             <td>${rule.approverName ? esc(rule.approverName) : "—"}</td>
             <td>${head && rule.state === "проект" ? `<button type="button" data-approve="${rule.id}">Утвердить</button> <button type="button" class="secondary" data-reject="${rule.id}">Отклонить</button>` : ""}</td>
@@ -447,7 +540,7 @@ async function loadStaff() {
             <td>${esc(item.fullName)}</td>
             <td>${esc(item.login)}</td>
             <td>${esc(item.role)}</td>
-            <td>${esc(item.status)}</td>
+            <td>${badge(item.status)}</td>
             <td>${item.status === "действует" ? `<button type="button" class="secondary" data-disable="${item.id}">Отключить</button>` : ""}</td>
           </tr>`).join("")}
       </tbody>

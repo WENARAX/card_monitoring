@@ -1,9 +1,10 @@
 """Сборка ответов для сценариев из записки. К таблицам сервисов этот модуль не обращается."""
 
+import json
 from dataclasses import dataclass
 from decimal import Decimal
 
-from graphql_api.clients.stubs import build_clients
+from graphql_api.clients.grpc_clients import build_clients
 from shared.errors import BusinessError, NotFoundError
 
 CLIENTS = build_clients()
@@ -80,6 +81,7 @@ class OperationCard:
     auth_result: str | None
     score: int
     recommendation: str
+    score_source: str
     fired_rules: list[FiredRule]
     decisions: list[DecisionView]
     blocks: list[BlockView]
@@ -107,6 +109,16 @@ class MoneyTotal:
 @dataclass(frozen=True)
 class ActionResult:
     message: str
+
+
+@dataclass(frozen=True)
+class ScoreModelView:
+    id: int
+    algorithm: str
+    state: str
+    sample_count: int
+    created_at: str
+    author_name: str
 
 
 @dataclass(frozen=True)
@@ -262,6 +274,7 @@ def get_operation_card(operation_id: int) -> OperationCard:
         auth_result=auth_result,
         score=assessment.score,
         recommendation=assessment.recommendation,
+        score_source=assessment.score_source,
         fired_rules=_fired_rules(assessment.id),
         decisions=decisions,
         blocks=_block_views(card.id),
@@ -496,6 +509,13 @@ def receive_operation(
         country_code=country_code,
         category_code=category_code,
         card_status=card.status,
+        channel_code=channel_code,
+        created_at=operation.created_at,
+        limit_checked=limit_checked,
+        auth_mode=auth_mode,
+        device_summary=device_summary,
+        merchant_summary=merchant_summary,
+        external_verdict=external_verdict,
     )
     if assessment.recommendation in STOPPED:
         CLIENTS.incidents.open_incident(assessment.id, assessment.created_at)
@@ -565,6 +585,60 @@ def decide_rule(current, rule_id: int, approved: bool) -> RuleView:
     rule = CLIENTS.risk.decide_rule(rule_id, actor.id, actor.role, approved)
     CLIENTS.access.add_audit(actor.id, "утвердил правило" if approved else "отклонил правило", "правило", rule.id)
     return _rule_view(rule)
+
+
+def list_score_models() -> list[ScoreModelView]:
+    views = []
+    for item in CLIENTS.risk.list_score_models():
+        author = CLIENTS.access.get_user(item["author_id"])
+        views.append(
+            ScoreModelView(
+                id=item["id"],
+                algorithm=item["algorithm"],
+                state=item["state"],
+                sample_count=item["sample_count"],
+                created_at=item["created_at"],
+                author_name=author.full_name,
+            )
+        )
+    return views
+
+
+def train_model(current, algorithm: str) -> ScoreModelView:
+    actor = _actor(current.id, current.role)
+    if actor.role != "аналитик":
+        raise BusinessError("Проект модели готовит аналитик")
+    samples = []
+    for incident in CLIENTS.incidents.list_incidents():
+        if incident.status == "ложное срабатывание":
+            label = 0
+        elif incident.status == "подтверждённое мошенничество":
+            label = 1
+        else:
+            continue
+        assessment = CLIENTS.risk.get_assessment(incident.assessment_id)
+        if not assessment.features_json:
+            continue
+        features = json.loads(assessment.features_json)
+        features["fraud"] = label
+        samples.append(features)
+    created = CLIENTS.risk.train_model(actor.role, actor.id, algorithm, samples)
+    CLIENTS.access.add_audit(actor.id, "создал проект модели", "модель", created["id"])
+    return next(item for item in list_score_models() if item.id == created["id"])
+
+
+def activate_model(current, model_id: int) -> ScoreModelView:
+    actor = _actor(current.id, current.role)
+    CLIENTS.risk.activate_model(actor.role, model_id)
+    CLIENTS.access.add_audit(actor.id, "включил модель", "модель", model_id)
+    return next(item for item in list_score_models() if item.id == model_id)
+
+
+def use_rules(current) -> ActionResult:
+    actor = _actor(current.id, current.role)
+    CLIENTS.risk.use_rules(actor.role)
+    CLIENTS.access.add_audit(actor.id, "оставил правила", "модель", 0)
+    return ActionResult(message="Показатель снова считают правила")
 
 
 def set_threshold(current, amount: str, currency: str) -> ActionResult:

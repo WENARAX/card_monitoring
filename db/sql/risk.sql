@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS assessments (
         recommendation IN ('frictionless', 'challenge', 'отказ', 'пропуск', 'приостановка', 'отклонение')
     ),
     created_at TEXT NOT NULL,
+    score_source TEXT NOT NULL DEFAULT 'правила' CHECK (score_source IN ('правила', 'модель')),
+    model_id INTEGER,
+    features_json TEXT NOT NULL DEFAULT '',
     UNIQUE (subject_type, subject_id)
 );
 
@@ -50,6 +53,16 @@ CREATE TABLE IF NOT EXISTS rule_basis (
     rule_id INTEGER NOT NULL REFERENCES rules(id),
     incident_id INTEGER NOT NULL,
     UNIQUE (rule_id, incident_id)
+);
+
+CREATE TABLE IF NOT EXISTS score_models (
+    id INTEGER PRIMARY KEY,
+    algorithm TEXT NOT NULL CHECK (length(trim(algorithm)) > 0),
+    state TEXT NOT NULL CHECK (state IN ('проект', 'действует', 'архив')),
+    sample_count INTEGER NOT NULL CHECK (sample_count > 0),
+    created_at TEXT NOT NULL,
+    artifact TEXT NOT NULL,
+    author_id INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_rule_hits_assessment ON rule_hits(assessment_id);

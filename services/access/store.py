@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import json
 
 from db.scripts import read_sql
 from shared.db import session
@@ -139,6 +140,43 @@ def insert_audit(user_id: int, action: str, object_type: str, object_id: int, cr
         )
         row = connection.execute("SELECT * FROM audit_records WHERE id = ?", (new_id,)).fetchone()
     return AuditRecord(**dict(row))
+
+
+def insert_inbox(event: dict) -> None:
+    ensure()
+    with session(SERVICE) as connection:
+        exists = connection.execute(
+            "SELECT id FROM inbox_events WHERE event_id = ?",
+            (event["event_id"],),
+        ).fetchone()
+        if exists is not None:
+            return
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM inbox_events").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO inbox_events (id, event_id, event_type, object_type, object_id, payload, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                new_id,
+                event["event_id"],
+                event["event_type"],
+                event["object_type"],
+                int(event["object_id"]),
+                json.dumps(event, ensure_ascii=False),
+                event["created_at"],
+            ),
+        )
+
+
+def has_inbox(event_type: str, object_id: int) -> bool:
+    ensure()
+    with session(SERVICE) as connection:
+        row = connection.execute(
+            "SELECT id FROM inbox_events WHERE event_type = ? AND object_id = ?",
+            (event_type, object_id),
+        ).fetchone()
+    return row is not None
 
 
 def list_audit(user_id: int | None = None) -> list[AuditRecord]:

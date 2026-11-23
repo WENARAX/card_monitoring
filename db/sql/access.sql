@@ -21,3 +21,13 @@ CREATE TABLE IF NOT EXISTS audit_records (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_records(user_id);
+
+CREATE TABLE IF NOT EXISTS inbox_events (
+    id INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    event_type TEXT NOT NULL,
+    object_type TEXT NOT NULL,
+    object_id INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);

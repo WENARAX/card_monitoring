@@ -9,6 +9,7 @@
 <body>
   <div id="login-view" class="login-wrap">
     <form id="login-form" class="card">
+      <p class="eyebrow">Банк-эмитент</p>
       <h1>Мониторинг операций по банковским картам</h1>
       <p class="muted">Рабочее место службы мониторинга банка-эмитента. Держатель карточки сюда не входит.</p>
       <label><span>Логин</span><input name="login" autocomplete="username" required></label>
@@ -23,14 +24,23 @@
   </div>
 
   <div id="app-view" class="shell hidden">
+    <aside class="side">
+      <div class="brand">
+        <span class="mark">М</span>
+        <div>
+          <strong>Мониторинг</strong>
+          <div class="brand-sub">Платёжные карты</div>
+        </div>
+      </div>
+      <nav id="nav"></nav>
+    </aside>
     <header class="top">
-      <div>
+      <div class="who-block">
         <strong id="who"></strong>
         <div class="muted" id="role"></div>
       </div>
       <button type="button" id="logout" class="secondary">Выйти</button>
     </header>
-    <nav id="nav"></nav>
     <main>
       <p id="message" class="message hidden"></p>
 
@@ -66,7 +76,7 @@
           <button type="submit">Показать</button>
         </form>
         <div id="queue-table" class="table-wrap"></div>
-        <form id="queue-action" class="card hidden" style="margin-top: 1rem;">
+        <form id="queue-action" class="card spaced hidden">
           <h2 id="action-title">Решение</h2>
           <label id="outcome-field"><span>Итог</span>
             <select name="outcome">
@@ -97,7 +107,7 @@
       <section id="page-rules" class="hidden">
         <h2>Правила оценки</h2>
         <div id="rules-table" class="table-wrap"></div>
-        <form id="draft-form" class="card hidden" style="margin-top: 1rem;">
+        <form id="draft-form" class="card spaced hidden">
           <h2>Проект правила</h2>
           <p class="muted">Пока правило в состоянии «проект», показатель оно не меняет. Утверждает руководитель.</p>
           <label><span>Условие</span><input name="condition" required></label>
@@ -110,6 +120,26 @@
             <label><span>Код категории</span><input name="categoryCode" placeholder="7995"></label>
           </div>
           <button type="submit">Сохранить проект</button>
+        </form>
+      </section>
+
+      <section id="page-model" class="hidden">
+        <h2>Модель показателя</h2>
+        <p class="muted">Проект готовит аналитик по закрытым инцидентам: ложное срабатывание — обычная операция, подтверждённое мошенничество — мошенническая. Руководитель включает одну версию или оставляет правила. Проект показатель не меняет.</p>
+        <div id="model-table" class="table-wrap"></div>
+        <div class="actions">
+          <button type="button" id="use-rules" class="secondary hidden">Оставить правила</button>
+        </div>
+        <form id="model-form" class="card spaced hidden">
+          <h2>Новый проект</h2>
+          <label><span>Алгоритм</span>
+            <select name="algorithm">
+              <option>логистическая регрессия</option>
+              <option>случайный лес</option>
+              <option>градиентный бустинг</option>
+            </select>
+          </label>
+          <button type="submit">Обучить проект</button>
         </form>
       </section>
 
@@ -135,7 +165,7 @@
       <section id="page-staff" class="hidden">
         <h2>Сотрудники</h2>
         <div id="staff-table" class="table-wrap"></div>
-        <form id="staff-form" class="card" style="margin-top: 1rem;">
+        <form id="staff-form" class="card spaced">
           <h2>Новая учётная запись</h2>
           <div class="form-grid">
             <label><span>Логин</span><input name="login" required></label>
@@ -157,7 +187,7 @@
       <section id="page-dictionaries" class="hidden">
         <h2>Справочники</h2>
         <div id="dictionary-lists" class="split"></div>
-        <form id="dictionary-form" class="card" style="margin-top: 1rem;">
+        <form id="dictionary-form" class="card spaced">
           <h2>Новое значение</h2>
           <div class="form-grid">
             <label><span>Справочник</span>

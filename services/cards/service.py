@@ -4,6 +4,7 @@ from datetime import datetime
 
 from services.cards import store
 from services.cards.models import Block, Card, Client, Holder
+from shared.kafka_bus import publish_event
 
 
 def list_clients() -> list[Client]:
@@ -35,7 +36,7 @@ def list_blocks(card_id: int) -> list[Block]:
 
 
 def block_card(card_id: int, incident_id: int, decision_id: int, user_id: int, reason: str) -> Block:
-    return store.block_card(
+    block = store.block_card(
         card_id,
         incident_id,
         decision_id,
@@ -43,6 +44,8 @@ def block_card(card_id: int, incident_id: int, decision_id: int, user_id: int, r
         reason,
         datetime.now().isoformat(timespec="seconds"),
     )
+    publish_event("card.blocked", "карточка", block.card_id, user_id)
+    return block
 
 
 def handlers() -> dict:

@@ -107,6 +107,7 @@ class OperationCardType:
     auth_result: str | None
     score: int
     recommendation: str
+    score_source: str
     fired_rules: list[FiredRuleType]
     decisions: list[DecisionViewType]
     blocks: list[BlockViewType]
@@ -133,6 +134,7 @@ class OperationCardType:
             auth_result=item.auth_result,
             score=item.score,
             recommendation=item.recommendation,
+            score_source=item.score_source,
             fired_rules=[FiredRuleType.from_dto(rule) for rule in item.fired_rules],
             decisions=[DecisionViewType(**decision.__dict__) for decision in item.decisions],
             blocks=[BlockViewType(**block.__dict__) for block in item.blocks],
@@ -186,6 +188,20 @@ class ReportType:
 @strawberry.type
 class ActionResultType:
     message: str
+
+
+@strawberry.type
+class ScoreModelType:
+    id: int
+    algorithm: str
+    state: str
+    sample_count: int
+    created_at: str
+    author_name: str
+
+    @classmethod
+    def from_dto(cls, item) -> "ScoreModelType":
+        return cls(**item.__dict__)
 
 
 @strawberry.type
@@ -338,6 +354,11 @@ class Query:
         actor(info, STAFF_ROLES)
         return call(lambda: [MonitoredCardType.from_dto(item) for item in monitoring.monitored_cards()])
 
+    @strawberry.field(description="Версии модели показателя. В расчёте участвует только одна со состоянием «действует»")
+    def score_models(self, info: Info) -> list[ScoreModelType]:
+        actor(info, RULE_ROLES)
+        return [ScoreModelType.from_dto(item) for item in monitoring.list_score_models()]
+
     @strawberry.field(description="Действующий порог суммы, до которого оператор снимает приостановку")
     def operator_threshold(self, info: Info) -> ThresholdType:
         actor(info, HEAD_ROLES)
@@ -459,6 +480,21 @@ class Mutation:
     def decide_rule(self, info: Info, rule_id: int, approved: bool) -> RuleViewType | None:
         current = actor(info, HEAD_ROLES)
         return call(lambda: RuleViewType.from_dto(monitoring.decide_rule(current, rule_id, approved)))
+
+    @strawberry.mutation(description="Аналитик готовит проект модели по закрытым инцидентам")
+    def train_model(self, info: Info, algorithm: str) -> ScoreModelType | None:
+        current = actor(info, {"аналитик"})
+        return call(lambda: ScoreModelType.from_dto(monitoring.train_model(current, algorithm)))
+
+    @strawberry.mutation(description="Руководитель включает одну версию модели вместо правил")
+    def activate_model(self, info: Info, model_id: int) -> ScoreModelType | None:
+        current = actor(info, HEAD_ROLES)
+        return call(lambda: ScoreModelType.from_dto(monitoring.activate_model(current, model_id)))
+
+    @strawberry.mutation(description="Руководитель возвращает расчёт к действующим правилам")
+    def use_rules(self, info: Info) -> ActionResultType | None:
+        current = actor(info, HEAD_ROLES)
+        return call(lambda: ActionResultType(message=monitoring.use_rules(current).message))
 
     @strawberry.mutation(description="Руководитель задаёт порог оператора")
     def set_threshold(self, info: Info, amount: str, currency: str) -> ActionResultType | None:

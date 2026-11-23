@@ -1,0 +1,499 @@
+syntax = "proto3";
+
+package monitoring.v1;
+
+// Синхронный контракт пяти сервисов. События после изменения состояния идут отдельно через Kafka.
+
+message Void {}
+
+message Client {
+  int32 id = 1;
+  string name = 2;
+}
+
+message Holder {
+  int32 id = 1;
+  int32 client_id = 2;
+  string full_name = 3;
+}
+
+message Card {
+  int32 id = 1;
+  int32 client_id = 2;
+  int32 holder_id = 3;
+  string masked_pan = 4;
+  string expiry = 5;
+  string card_type = 6;
+  string payment_system = 7;
+  string status = 8;
+}
+
+message Block {
+  int32 id = 1;
+  int32 card_id = 2;
+  int32 incident_id = 3;
+  int32 decision_id = 4;
+  int32 user_id = 5;
+  string reason = 6;
+  string blocked_at = 7;
+}
+
+message IdRequest {
+  int32 id = 1;
+}
+
+message OptionalIdRequest {
+  optional int32 id = 1;
+}
+
+message ClientList {
+  repeated Client items = 1;
+}
+
+message HolderList {
+  repeated Holder items = 1;
+}
+
+message CardList {
+  repeated Card items = 1;
+}
+
+message BlockList {
+  repeated Block items = 1;
+}
+
+message BlockCardRequest {
+  int32 card_id = 1;
+  int32 incident_id = 2;
+  int32 decision_id = 3;
+  int32 user_id = 4;
+  string reason = 5;
+}
+
+message DictionaryItem {
+  int32 id = 1;
+  string code = 2;
+  string name = 3;
+}
+
+message DictionaryList {
+  repeated DictionaryItem items = 1;
+}
+
+message AuthRequest {
+  int32 id = 1;
+  int32 card_id = 2;
+  string amount = 3;
+  string currency = 4;
+  string mode = 5;
+  string result = 6;
+  string device_summary = 7;
+  string merchant_summary = 8;
+  optional string external_verdict = 9;
+  string created_at = 10;
+}
+
+message AuthRequestList {
+  repeated AuthRequest items = 1;
+}
+
+message Operation {
+  int32 id = 1;
+  int32 card_id = 2;
+  optional int32 auth_request_id = 3;
+  int32 channel_id = 4;
+  int32 country_id = 5;
+  optional int32 category_id = 6;
+  string amount = 7;
+  string currency = 8;
+  string recipient = 9;
+  int32 limit_checked = 10;
+  string created_at = 11;
+}
+
+message OperationList {
+  repeated Operation items = 1;
+}
+
+message OptionalOperation {
+  bool found = 1;
+  Operation item = 2;
+}
+
+message RegisterOperationRequest {
+  int32 card_id = 1;
+  string channel_code = 2;
+  string country_code = 3;
+  optional string category_code = 4;
+  string amount = 5;
+  string currency = 6;
+  string recipient = 7;
+  bool limit_checked = 8;
+  optional string auth_mode = 9;
+  optional string auth_result = 10;
+  optional string device_summary = 11;
+  optional string merchant_summary = 12;
+  optional string external_verdict = 13;
+}
+
+message DictionaryChangeRequest {
+  string actor_role = 1;
+  string kind = 2;
+  string code = 3;
+  string name = 4;
+  int32 item_id = 5;
+}
+
+message Rule {
+  int32 id = 1;
+  string condition = 2;
+  int32 score_weight = 3;
+  string state = 4;
+  int32 author_id = 5;
+  optional int32 approver_id = 6;
+  string created_at = 7;
+  optional string decided_at = 8;
+  optional string min_amount = 9;
+  optional string amount_currency = 10;
+  optional string country_not = 11;
+  optional string category_code = 12;
+}
+
+message RuleList {
+  repeated Rule items = 1;
+}
+
+message ListRulesRequest {
+  optional string state = 1;
+}
+
+message Assessment {
+  int32 id = 1;
+  string subject_type = 2;
+  int32 subject_id = 3;
+  int32 score = 4;
+  string recommendation = 5;
+  string created_at = 6;
+  string score_source = 7;
+  optional int32 model_id = 8;
+  string features_json = 9;
+}
+
+message AssessmentList {
+  repeated Assessment items = 1;
+}
+
+message OptionalAssessment {
+  bool found = 1;
+  Assessment item = 2;
+}
+
+message FindAssessmentRequest {
+  string subject_type = 1;
+  int32 subject_id = 2;
+}
+
+message RuleHit {
+  int32 id = 1;
+  int32 rule_id = 2;
+  int32 assessment_id = 3;
+  int32 weight = 4;
+}
+
+message RuleHitList {
+  repeated RuleHit items = 1;
+}
+
+message Threshold {
+  int32 id = 1;
+  string amount = 2;
+  string currency = 3;
+  int32 user_id = 4;
+  string set_at = 5;
+}
+
+message AssessRequest {
+  string subject_type = 1;
+  int32 subject_id = 2;
+  string amount = 3;
+  string currency = 4;
+  optional string country_code = 5;
+  optional string category_code = 6;
+  string card_status = 7;
+  optional string channel_code = 8;
+  optional string created_at = 9;
+  bool limit_checked = 10;
+  optional string auth_mode = 11;
+  optional string device_summary = 12;
+  optional string merchant_summary = 13;
+  optional string external_verdict = 14;
+}
+
+message ScoreModel {
+  int32 id = 1;
+  string algorithm = 2;
+  string state = 3;
+  int32 sample_count = 4;
+  string created_at = 5;
+  int32 author_id = 6;
+}
+
+message ScoreModelList {
+  repeated ScoreModel items = 1;
+}
+
+message TrainSample {
+  map<string, double> values = 1;
+  int32 fraud = 2;
+}
+
+message TrainModelRequest {
+  string actor_role = 1;
+  int32 author_id = 2;
+  string algorithm = 3;
+  repeated TrainSample samples = 4;
+}
+
+message TrainModelReply {
+  int32 id = 1;
+  string algorithm = 2;
+  string state = 3;
+  int32 sample_count = 4;
+}
+
+message ActivateModelRequest {
+  string actor_role = 1;
+  int32 model_id = 2;
+}
+
+message ActivateModelReply {
+  int32 id = 1;
+  string state = 2;
+}
+
+message UseRulesRequest {
+  string actor_role = 1;
+}
+
+message UseRulesReply {
+  string state = 1;
+}
+
+message DraftRuleRequest {
+  string actor_role = 1;
+  int32 author_id = 2;
+  string condition = 3;
+  int32 score_weight = 4;
+  repeated int32 incident_ids = 5;
+  optional string min_amount = 6;
+  optional string amount_currency = 7;
+  optional string country_not = 8;
+  optional string category_code = 9;
+}
+
+message DecideRuleRequest {
+  int32 rule_id = 1;
+  int32 actor_id = 2;
+  string actor_role = 3;
+  bool approved = 4;
+}
+
+message SetThresholdRequest {
+  int32 actor_id = 1;
+  string actor_role = 2;
+  string amount = 3;
+  string currency = 4;
+}
+
+message Incident {
+  int32 id = 1;
+  int32 assessment_id = 2;
+  string status = 3;
+  string detected_at = 4;
+}
+
+message IncidentList {
+  repeated Incident items = 1;
+}
+
+message OptionalIncident {
+  bool found = 1;
+  Incident item = 2;
+}
+
+message Decision {
+  int32 id = 1;
+  int32 incident_id = 2;
+  int32 user_id = 3;
+  string outcome = 4;
+  string comment = 5;
+  string created_at = 6;
+}
+
+message DecisionList {
+  repeated Decision items = 1;
+}
+
+message OptionalDecision {
+  bool found = 1;
+  Decision item = 2;
+}
+
+message OpenIncidentRequest {
+  int32 assessment_id = 1;
+  string detected_at = 2;
+}
+
+message IdList {
+  repeated int32 ids = 1;
+}
+
+message ReleaseRequest {
+  int32 incident_id = 1;
+  int32 user_id = 2;
+  string actor_role = 3;
+  string comment = 4;
+  string amount = 5;
+  string amount_currency = 6;
+  string threshold_amount = 7;
+  string threshold_currency = 8;
+}
+
+message ReviewRequest {
+  int32 incident_id = 1;
+  int32 user_id = 2;
+  string actor_role = 3;
+  string outcome = 4;
+  string comment = 5;
+}
+
+message User {
+  int32 id = 1;
+  string login = 2;
+  string role = 3;
+  string status = 4;
+  string full_name = 5;
+}
+
+message UserList {
+  repeated User items = 1;
+}
+
+message AuditRecord {
+  int32 id = 1;
+  int32 user_id = 2;
+  string action = 3;
+  string object_type = 4;
+  int32 object_id = 5;
+  string created_at = 6;
+}
+
+message AuditList {
+  repeated AuditRecord items = 1;
+}
+
+message AuthenticateRequest {
+  string login = 1;
+  string password = 2;
+}
+
+message AuditQuery {
+  optional int32 user_id = 1;
+}
+
+message CreateUserRequest {
+  int32 actor_id = 1;
+  string login = 2;
+  string password = 3;
+  string role = 4;
+  string full_name = 5;
+}
+
+message UpdateUserRequest {
+  int32 actor_id = 1;
+  int32 user_id = 2;
+  string role = 3;
+  string full_name = 4;
+}
+
+message DisableUserRequest {
+  int32 actor_id = 1;
+  int32 user_id = 2;
+}
+
+message AddAuditRequest {
+  int32 user_id = 1;
+  string action = 2;
+  string object_type = 3;
+  int32 object_id = 4;
+}
+
+service CardsService {
+  rpc ListClients(Void) returns (ClientList);
+  rpc GetClient(IdRequest) returns (Client);
+  rpc ListHolders(OptionalIdRequest) returns (HolderList);
+  rpc GetHolder(IdRequest) returns (Holder);
+  rpc ListCards(OptionalIdRequest) returns (CardList);
+  rpc GetCard(IdRequest) returns (Card);
+  rpc ListBlocks(IdRequest) returns (BlockList);
+  rpc BlockCard(BlockCardRequest) returns (Block);
+}
+
+service OperationsService {
+  rpc ListChannels(Void) returns (DictionaryList);
+  rpc GetChannel(IdRequest) returns (DictionaryItem);
+  rpc ListCountries(Void) returns (DictionaryList);
+  rpc GetCountry(IdRequest) returns (DictionaryItem);
+  rpc ListCategories(Void) returns (DictionaryList);
+  rpc GetCategory(IdRequest) returns (DictionaryItem);
+  rpc ListAuthRequests(Void) returns (AuthRequestList);
+  rpc GetAuthRequest(IdRequest) returns (AuthRequest);
+  rpc FindOperationByAuthRequest(IdRequest) returns (OptionalOperation);
+  rpc ListOperations(Void) returns (OperationList);
+  rpc GetOperation(IdRequest) returns (Operation);
+  rpc RegisterOperation(RegisterOperationRequest) returns (Operation);
+  rpc AddDictionary(DictionaryChangeRequest) returns (DictionaryItem);
+  rpc RemoveDictionary(DictionaryChangeRequest) returns (DictionaryItem);
+}
+
+service RiskService {
+  rpc ListRules(ListRulesRequest) returns (RuleList);
+  rpc GetRule(IdRequest) returns (Rule);
+  rpc ListAssessments(Void) returns (AssessmentList);
+  rpc GetAssessment(IdRequest) returns (Assessment);
+  rpc FindAssessment(FindAssessmentRequest) returns (OptionalAssessment);
+  rpc ListHits(IdRequest) returns (RuleHitList);
+  rpc CurrentThreshold(Void) returns (Threshold);
+  rpc Assess(AssessRequest) returns (Assessment);
+  rpc ListScoreModels(Void) returns (ScoreModelList);
+  rpc TrainModel(TrainModelRequest) returns (TrainModelReply);
+  rpc ActivateModel(ActivateModelRequest) returns (ActivateModelReply);
+  rpc UseRules(UseRulesRequest) returns (UseRulesReply);
+  rpc DraftRule(DraftRuleRequest) returns (Rule);
+  rpc DecideRule(DecideRuleRequest) returns (Rule);
+  rpc SetThreshold(SetThresholdRequest) returns (Threshold);
+}
+
+service IncidentsService {
+  rpc ListIncidents(Void) returns (IncidentList);
+  rpc GetIncident(IdRequest) returns (Incident);
+  rpc ListDecisions(IdRequest) returns (DecisionList);
+  rpc GetDecision(IdRequest) returns (Decision);
+  rpc FindByAssessment(IdRequest) returns (OptionalIncident);
+  rpc OpenIncident(OpenIncidentRequest) returns (Incident);
+  rpc RequireConfirmed(IdList) returns (IdList);
+  rpc Release(ReleaseRequest) returns (Decision);
+  rpc Review(ReviewRequest) returns (Decision);
+  rpc LatestDecision(IdRequest) returns (OptionalDecision);
+}
+
+service AccessService {
+  rpc ListUsers(Void) returns (UserList);
+  rpc Authenticate(AuthenticateRequest) returns (User);
+  rpc GetUser(IdRequest) returns (User);
+  rpc ListAudit(AuditQuery) returns (AuditList);
+  rpc CreateUser(CreateUserRequest) returns (User);
+  rpc UpdateUser(UpdateUserRequest) returns (User);
+  rpc DisableUser(DisableUserRequest) returns (User);
+  rpc AddAudit(AddAuditRequest) returns (AuditRecord);
+}

@@ -25,6 +25,9 @@ class Assessment:
     score: int
     recommendation: str
     created_at: str
+    score_source: str = "правила"
+    model_id: int | None = None
+    features_json: str = ""
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,16 @@ class RuleHit:
     rule_id: int
     assessment_id: int
     weight: int
+
+
+@dataclass(frozen=True)
+class ScoreModel:
+    id: int
+    algorithm: str
+    state: str
+    sample_count: int
+    created_at: str
+    author_id: int
 
 
 @dataclass(frozen=True)

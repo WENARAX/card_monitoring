@@ -20,6 +20,8 @@ MODULES = (
 
 
 def main() -> None:
+    import socket
+
     import redis
 
     client = redis.Redis.from_url(os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"))
@@ -27,6 +29,12 @@ def main() -> None:
         client.ping()
     except redis.RedisError as exc:
         raise SystemExit("Для входа нужен Redis: запустите redis-server.") from exc
+    host, _, port = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:9092").partition(":")
+    try:
+        with socket.create_connection((host, int(port)), timeout=2):
+            pass
+    except OSError as exc:
+        raise SystemExit("Для событий нужен Kafka на 127.0.0.1:9092.") from exc
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT)
     processes = []

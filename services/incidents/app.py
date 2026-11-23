@@ -1,13 +1,11 @@
-from shared.rpc import serve
+from grpc_gen.servers import serve
 from shared.runtime import PORTS
-
-from .service import handlers
 
 
 def main() -> None:
-    server = serve(handlers(), PORTS["incidents"])
-    print(f"incidents: http://127.0.0.1:{server.server_address[1]}/rpc", flush=True)
-    server.serve_forever()
+    server = serve("incidents", PORTS["incidents"])
+    print(f"incidents gRPC: 127.0.0.1:{server.port}", flush=True)
+    server.wait()
 
 
 if __name__ == "__main__":

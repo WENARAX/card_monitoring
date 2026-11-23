@@ -178,6 +178,7 @@ class ReadApiTest(unittest.TestCase):
                 "monitoredCards",
                 "operatorThreshold",
                 "intakeForm",
+                "scoreModels",
             },
         )
         forbidden = {"clients", "holders", "cards", "operations", "users", "assessments", "incidents"}
@@ -196,6 +197,17 @@ class ReadApiTest(unittest.TestCase):
         self.assertEqual(result.data["login"]["user"]["role"], "оператор")
         self.assertEqual(result.data["login"]["user"]["fullName"], "Сидорова Мария")
         self.assertNotIn("password", str(result.data).lower())
+
+    def test_training_waits_until_an_algorithm_is_chosen(self) -> None:
+        from services.risk.features import FEATURE_ORDER, build_features
+        from services.risk.training import train
+        from shared.errors import BusinessError
+
+        features = build_features("500.00", "BYN", "PL", None, "действует", "atm", "2026-03-12T10:02:00", True)
+        self.assertEqual(set(features), set(FEATURE_ORDER))
+        with self.assertRaises(BusinessError) as caught:
+            train("нейросеть", [], 1)
+        self.assertIn("Выберите алгоритм", str(caught.exception))
         denied = run('mutation { login(userLogin: "operator", password: "неверный") { user { id } } }')
         self.assertIsNone(denied.data["login"])
         self.assertIn("Неверный логин", denied.errors[0].message)
@@ -328,6 +340,13 @@ class ZActionApiTest(unittest.TestCase):
         )
         self.assertIsNone(created.errors, created.errors)
         self.assertEqual(created.data["receiveOperation"]["recommendation"], "приостановка")
+        from services.access.store import has_inbox
+        import time
+        deadline = time.time() + 8
+        operation_id = created.data["receiveOperation"]["id"]
+        while time.time() < deadline and not has_inbox("operation.registered", operation_id):
+            time.sleep(0.1)
+        self.assertTrue(has_inbox("operation.registered", operation_id))
         foreign = run(
             """
             mutation {
@@ -449,6 +468,13 @@ class ZActionApiTest(unittest.TestCase):
             "operator",
         )
         self.assertIn("Недостаточно прав", registered.errors[0].message)
+        denied_model = run(
+            'mutation { trainModel(algorithm: "логистическая регрессия") { id } }',
+            "operator",
+        )
+        self.assertIn("Недостаточно прав", denied_model.errors[0].message)
+        models = run("{ scoreModels { id state } }", "head")
+        self.assertEqual(models.data["scoreModels"], [])
 
 
 if __name__ == "__main__":

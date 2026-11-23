@@ -24,6 +24,13 @@ def _migrate(connection) -> None:
     connection.execute(
         "UPDATE rules SET category_code = '7995' WHERE id = 2 AND category_code IS NULL"
     )
+    assessment_columns = {row[1] for row in connection.execute("PRAGMA table_info(assessments)")}
+    if "score_source" not in assessment_columns:
+        connection.execute("ALTER TABLE assessments ADD COLUMN score_source TEXT NOT NULL DEFAULT 'правила'")
+    if "model_id" not in assessment_columns:
+        connection.execute("ALTER TABLE assessments ADD COLUMN model_id INTEGER")
+    if "features_json" not in assessment_columns:
+        connection.execute("ALTER TABLE assessments ADD COLUMN features_json TEXT NOT NULL DEFAULT ''")
 
 
 def ensure() -> None:
@@ -105,7 +112,7 @@ def _next(connection, table: str) -> int:
     return connection.execute(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {table}").fetchone()[0]
 
 
-def save_assessment(subject_type: str, subject_id: int, score: int, recommendation: str, created_at: str, hits: list[tuple[int, int]]) -> Assessment:
+def save_assessment(subject_type: str, subject_id: int, score: int, recommendation: str, created_at: str, hits: list[tuple[int, int]], score_source: str = "правила", model_id: int | None = None, features_json: str = "") -> Assessment:
     with session(SERVICE) as connection:
         existing = connection.execute(
             "SELECT id FROM assessments WHERE subject_type = ? AND subject_id = ?",
@@ -116,10 +123,12 @@ def save_assessment(subject_type: str, subject_id: int, score: int, recommendati
         new_id = _next(connection, "assessments")
         connection.execute(
             """
-            INSERT INTO assessments (id, subject_type, subject_id, score, recommendation, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO assessments (
+                id, subject_type, subject_id, score, recommendation, created_at,
+                score_source, model_id, features_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (new_id, subject_type, subject_id, score, recommendation, created_at),
+            (new_id, subject_type, subject_id, score, recommendation, created_at, score_source, model_id, features_json),
         )
         for rule_id, weight in hits:
             hit_id = _next(connection, "rule_hits")
