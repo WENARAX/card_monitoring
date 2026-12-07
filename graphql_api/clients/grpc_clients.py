@@ -1,31 +1,50 @@
 """gRPC-клиенты внутренних сервисов."""
 
+import os
+from dataclasses import dataclass
+
 import grpc
 
 from grpc_gen import mapping as m
 from grpc_gen import monitoring_pb2 as pb
 from grpc_gen import monitoring_pb2_grpc as rpc
+from shared.call_context import staff_token
 from shared.errors import BusinessError, NotFoundError
+from shared.rpc import invoke
 from shared.runtime import service_address
 
 _CHANNELS = {}
 
 
+class _ClientAuth(grpc.UnaryUnaryClientInterceptor):
+    def intercept_unary_unary(self, continuation, client_call_details, request):
+        metadata = list(client_call_details.metadata or [])
+        metadata.append(("x-service-token", os.environ.get("GRPC_SERVICE_TOKEN", "").strip()))
+        staff = staff_token.get()
+        if staff:
+            metadata.append(("authorization", f"Bearer {staff}"))
+        return continuation(client_call_details._replace(metadata=metadata), request)
+
+
 def _channel(name: str):
     address = service_address(name)
     if address not in _CHANNELS:
-        _CHANNELS[address] = grpc.insecure_channel(address)
+        _CHANNELS[address] = grpc.intercept_channel(grpc.insecure_channel(address), _ClientAuth())
     return _CHANNELS[address]
 
 
 def _call(method, request):
     try:
-        return method(request, timeout=5)
+        return invoke(method, request)
     except grpc.RpcError as exc:
         details = exc.details() or "ошибка вызова сервиса"
         if exc.code() == grpc.StatusCode.NOT_FOUND:
             raise NotFoundError(details) from None
-        if exc.code() == grpc.StatusCode.FAILED_PRECONDITION:
+        if exc.code() in (
+            grpc.StatusCode.FAILED_PRECONDITION,
+            grpc.StatusCode.UNAUTHENTICATED,
+            grpc.StatusCode.PERMISSION_DENIED,
+        ):
             raise BusinessError(details) from None
         raise BusinessError("Сервис недоступен") from None
 
@@ -196,6 +215,7 @@ class GrpcRiskClient:
             "channel_code",
             "created_at",
             "auth_mode",
+            "auth_result",
             "device_summary",
             "merchant_summary",
             "external_verdict",
@@ -319,6 +339,25 @@ class GrpcIncidentsClient:
         return m.decision_dc(reply.item)
 
 
+@dataclass(frozen=True)
+class RemoteUser:
+    id: int
+    login: str
+    role: str
+    status: str
+    full_name: str
+
+
+def _remote_user(message) -> RemoteUser:
+    return RemoteUser(
+        id=message.id,
+        login=message.login,
+        role=message.role,
+        status=message.status,
+        full_name=message.full_name,
+    )
+
+
 class GrpcAccessClient:
     def __init__(self) -> None:
         self.stub = rpc.AccessServiceStub(_channel("access"))
@@ -363,6 +402,16 @@ class GrpcAccessClient:
                 pb.AddAuditRequest(user_id=user_id, action=action, object_type=object_type, object_id=object_id),
             )
         )
+
+    def open_session(self, login: str, password: str) -> tuple[str, RemoteUser]:
+        reply = _call(self.stub.OpenSession, pb.OpenSessionRequest(login=login, password=password))
+        return reply.token, _remote_user(reply.user)
+
+    def resolve_session(self, token: str) -> RemoteUser:
+        return _remote_user(_call(self.stub.ResolveSession, pb.TokenRequest(token=token)))
+
+    def close_session(self, token: str) -> None:
+        _call(self.stub.CloseSession, pb.TokenRequest(token=token))
 
 
 class Clients:

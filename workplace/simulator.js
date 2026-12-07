@@ -1,3 +1,4 @@
+const CONTOUR_TOKEN = __CONTOUR_TOKEN_JSON__;
 const message = document.querySelector("#simulator-message");
 const internet = document.querySelector("#internet-fields");
 const form = document.querySelector("#simulator-form");
@@ -6,6 +7,10 @@ function note(text, isError) {
   message.textContent = text || "";
   message.classList.toggle("hidden", !text);
   message.classList.toggle("error", Boolean(isError));
+}
+
+function contourHeaders() {
+  return CONTOUR_TOKEN ? { "X-Contour-Token": CONTOUR_TOKEN } : {};
 }
 
 function options(items, field) {
@@ -18,14 +23,14 @@ async function prepare() {
       channels { code name }
       countries { code name }
       categories { code name }
-      cards { id maskedPan status holderName }
+      cards { id maskedPan status }
     }
-  }`);
+  }`, undefined, contourHeaders());
   form.channelCode.innerHTML = options(data.intakeForm.channels);
   form.countryCode.innerHTML = options(data.intakeForm.countries);
   form.categoryCode.innerHTML = `<option value="">нет</option>` + options(data.intakeForm.categories);
   form.cardId.innerHTML = data.intakeForm.cards.map((card) => (
-    `<option value="${card.id}">${esc(card.maskedPan)} — ${esc(card.holderName)}, ${esc(card.status)}</option>`
+    `<option value="${card.id}">${esc(card.maskedPan)}, ${esc(card.status)}</option>`
   )).join("");
   toggleInternet();
 }
@@ -67,17 +72,16 @@ form.addEventListener("submit", async (event) => {
           amount: $amount, currency: $currency, recipient: $recipient, limitChecked: $limitChecked,
           authMode: $authMode, authResult: $authResult, deviceSummary: $deviceSummary,
           merchantSummary: $merchantSummary, externalVerdict: $externalVerdict
-        ) { id score recommendation authMode maskedPan }
+        ) { id score recommendation }
       }`,
       variables,
+      contourHeaders(),
     );
     const card = data.receiveOperation;
     note("");
     document.querySelector("#simulator-result").innerHTML = `
       <dl>
         <dt>Операция</dt><dd>${card.id}</dd>
-        <dt>Карточка</dt><dd>${esc(card.maskedPan)}</dd>
-        <dt>Режим аутентификации</dt><dd>${esc(card.authMode || "шага не было")}</dd>
         <dt>Показатель</dt><dd>${card.score}</dd>
         <dt>Рекомендация</dt><dd>${esc(card.recommendation)}</dd>
       </dl>`;

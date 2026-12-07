@@ -1,5 +1,3 @@
-import hashlib
-import hmac
 import json
 
 from db.scripts import read_sql
@@ -7,35 +5,64 @@ from shared.db import session
 from shared.errors import BusinessError, NotFoundError
 
 from .models import AuditRecord, User
+from .passwords import hash_password, legacy_sha256
 
 SERVICE = "access"
 SCHEMA = read_sql("access.sql")
 SEED = read_sql("access_seed.sql")
 _PLACEHOLDER = "sha256:not-a-password"
 _DEMO = {
-    "operator": hashlib.sha256(b"operator").hexdigest(),
-    "analyst": hashlib.sha256(b"analyst").hexdigest(),
-    "head": hashlib.sha256(b"head").hexdigest(),
-    "admin": hashlib.sha256(b"admin").hexdigest(),
+    "operator": legacy_sha256("operator"),
+    "analyst": legacy_sha256("analyst"),
+    "head": legacy_sha256("head"),
+    "admin": legacy_sha256("admin"),
 }
+
+
+def _widen_password_hash(connection) -> None:
+    row = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").fetchone()
+    if row is None or "length(password_hash) = 64" not in row[0]:
+        return
+    connection.executescript(
+        """
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE IF EXISTS users_migrated;
+        CREATE TABLE users_migrated (
+            id INTEGER PRIMARY KEY,
+            login TEXT NOT NULL UNIQUE CHECK (length(trim(login)) > 0),
+            password_hash TEXT NOT NULL CHECK (length(password_hash) >= 64),
+            role TEXT NOT NULL CHECK (role IN ('оператор', 'аналитик', 'руководитель', 'администратор')),
+            status TEXT NOT NULL CHECK (status IN ('действует', 'отключена')),
+            full_name TEXT NOT NULL CHECK (length(trim(full_name)) > 0)
+        );
+        INSERT INTO users_migrated (id, login, password_hash, role, status, full_name)
+        SELECT id, login, password_hash, role, status, full_name FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_migrated RENAME TO users;
+        PRAGMA foreign_keys = ON;
+        """
+    )
+
+
+def _upgrade_demo_hashes(connection) -> None:
+    for login, legacy in _DEMO.items():
+        row = connection.execute("SELECT id, password_hash FROM users WHERE login = ?", (login,)).fetchone()
+        if row is None or row["password_hash"] not in {_PLACEHOLDER, legacy}:
+            continue
+        connection.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(login), row["id"]),
+        )
 
 
 def ensure() -> None:
     with session(SERVICE) as connection:
         connection.executescript(SCHEMA)
+        _widen_password_hash(connection)
         count = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             connection.executescript(SEED)
-        else:
-            for login, digest in _DEMO.items():
-                connection.execute(
-                    """
-                    UPDATE users
-                    SET password_hash = ?
-                    WHERE login = ? AND password_hash = ?
-                    """,
-                    (digest, login, _PLACEHOLDER),
-                )
+        _upgrade_demo_hashes(connection)
 
 
 def _one(sql: str, params: tuple, message: str):
@@ -60,21 +87,18 @@ def list_users() -> list[User]:
     return [User(**dict(row)) for row in _all(f"SELECT {_USER_COLUMNS} FROM users ORDER BY id")]
 
 
-def authenticate(login: str, password_hash: str) -> User:
+def credentials(login: str):
     ensure()
     with session(SERVICE) as connection:
-        row = connection.execute(
+        return connection.execute(
             f"SELECT {_USER_COLUMNS}, password_hash FROM users WHERE login = ?",
             (login.strip(),),
         ).fetchone()
-    stored = "" if row is None else row["password_hash"]
-    if row is None or len(stored) != len(password_hash) or not hmac.compare_digest(stored, password_hash):
-        raise BusinessError("Неверный логин или пароль")
-    if row["status"] != "действует":
-        raise BusinessError("Учётная запись отключена")
-    data = dict(row)
-    data.pop("password_hash")
-    return User(**data)
+
+
+def set_password_hash(user_id: int, password_hash: str) -> None:
+    with session(SERVICE) as connection:
+        connection.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
 
 
 def get_user(user_id: int) -> User:

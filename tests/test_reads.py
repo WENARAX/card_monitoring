@@ -2,6 +2,8 @@ import os
 
 os.environ["REDIS_URL"] = "memory"
 os.environ["JWT_SECRET"] = "test-secret"
+os.environ["GRPC_SERVICE_TOKEN"] = "test-service-token"
+os.environ["CONTOUR_TOKEN"] = "test-contour"
 
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -42,9 +44,10 @@ def token_for(role: str) -> str:
     return TOKENS[role]
 
 
-def run(query: str, role: str | None = None):
+def run(query: str, role: str | None = None, *, contour: bool = True):
     header = f"Bearer {token_for(role)}" if role else None
-    return schema.execute_sync(query, context_value=build_context(header))
+    contour_token = os.environ["CONTOUR_TOKEN"] if contour else None
+    return schema.execute_sync(query, context_value=build_context(header, contour_token))
 
 
 class ReadApiTest(unittest.TestCase):
@@ -299,7 +302,9 @@ class ReadApiTest(unittest.TestCase):
                 """
             ).fetchone()
             self.assertEqual(row["role"], "руководитель")
-            self.assertEqual(len(connection.execute("SELECT password_hash FROM users").fetchone()[0]), 64)
+            digest = connection.execute("SELECT password_hash FROM users").fetchone()[0]
+            self.assertTrue(digest.startswith("scrypt$"))
+            self.assertGreater(len(digest), 64)
         self.assertGreaterEqual(len(tables), 10)
         self.assertNotIn("sqlite_sequence", tables)
 
@@ -475,6 +480,430 @@ class ZActionApiTest(unittest.TestCase):
         self.assertIn("Недостаточно прав", denied_model.errors[0].message)
         models = run("{ scoreModels { id state } }", "head")
         self.assertEqual(models.data["scoreModels"], [])
+
+
+def active_card_id() -> int:
+    from shared.db import session
+
+    with session("cards") as connection:
+        row = connection.execute(
+            "SELECT id FROM cards WHERE status = 'действует' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            return int(row[0])
+        new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM cards").fetchone()[0]
+        connection.execute(
+            """
+            INSERT INTO cards (
+                id, client_id, holder_id, masked_pan, expiry, card_type, payment_system, status
+            ) VALUES (?, 1, 1, '2200****3333', '12/28', 'дебетовая', 'БЕЛКАРТ', 'действует')
+            """,
+            (new_id,),
+        )
+        return int(new_id)
+
+
+class ZzFixesTest(unittest.TestCase):
+    def test_rule_parameters_are_checked_before_save_and_approval(self) -> None:
+        without_condition = run(
+            """
+            mutation {
+              draftRule(condition: "подозрительный получатель", scoreWeight: 30, incidentIds: [1]) { id }
+            }
+            """,
+            "analyst",
+        )
+        self.assertIsNotNone(without_condition.errors)
+        self.assertIn("машинно-обрабатываемое условие", without_condition.errors[0].message)
+        bad_amount = run(
+            """
+            mutation {
+              draftRule(
+                condition: "сумма от abc"
+                scoreWeight: 30
+                incidentIds: [1]
+                minAmount: "abc"
+                amountCurrency: "BYN"
+              ) { id }
+            }
+            """,
+            "analyst",
+        )
+        self.assertIsNotNone(bad_amount.errors)
+        self.assertIn("числом", bad_amount.errors[0].message)
+        from services.risk.store import save_rule
+
+        stored = save_rule("только текст", 25, 2, "2026-04-01T00:00:00", None, None, None, None, [1])
+        rejected = run(
+            "mutation { decideRule(ruleId: %d, approved: true) { state } }" % stored.id,
+            "head",
+        )
+        self.assertIsNotNone(rejected.errors)
+        self.assertIn("машинно-обрабатываемое условие", rejected.errors[0].message)
+        declined = run(
+            "mutation { decideRule(ruleId: %d, approved: false) { state } }" % stored.id,
+            "head",
+        )
+        self.assertIsNone(declined.errors, declined.errors)
+        self.assertEqual(declined.data["decideRule"]["state"], "отклонено")
+
+    def test_auth_refusal_is_not_passed_and_operation_is_finished(self) -> None:
+        card_id = active_card_id()
+        created = run(
+            """
+            mutation {
+              receiveOperation(
+                cardId: %d
+                channelCode: "internet"
+                countryCode: "BY"
+                amount: "12.00"
+                currency: "BYN"
+                recipient: "Отказ аутентификации"
+                limitChecked: true
+                authMode: "отказ"
+                authResult: "отказ"
+              ) { id score recommendation }
+            }
+            """
+            % card_id
+        )
+        self.assertIsNone(created.errors, created.errors)
+        card = created.data["receiveOperation"]
+        self.assertEqual(card["recommendation"], "отклонение")
+        self.assertGreaterEqual(card["score"], 80)
+        queue = run('{ incidentQueue(search: "Отказ аутентификации") { id recommendation } }', "operator")
+        self.assertIsNone(queue.errors, queue.errors)
+        self.assertEqual(queue.data["incidentQueue"][0]["recommendation"], "отклонение")
+
+    def test_release_is_allowed_only_for_suspension(self) -> None:
+        card_id = active_card_id()
+        drafted = run(
+            """
+            mutation {
+              draftRule(
+                condition: "категория продуктов"
+                scoreWeight: 40
+                incidentIds: [1]
+                categoryCode: "5411"
+              ) { id }
+            }
+            """,
+            "analyst",
+        )
+        self.assertIsNone(drafted.errors, drafted.errors)
+        rule_id = drafted.data["draftRule"]["id"]
+        approved = run(
+            "mutation { decideRule(ruleId: %d, approved: true) { state } }" % rule_id,
+            "head",
+        )
+        self.assertIsNone(approved.errors, approved.errors)
+        suspended = run(
+            """
+            mutation {
+              receiveOperation(
+                cardId: %d
+                channelCode: "pos"
+                countryCode: "BY"
+                categoryCode: "5411"
+                amount: "15.00"
+                currency: "BYN"
+                recipient: "Снятие приостановки"
+                limitChecked: true
+              ) { score recommendation }
+            }
+            """
+            % card_id
+        )
+        self.assertEqual(suspended.data["receiveOperation"]["score"], 40)
+        self.assertEqual(suspended.data["receiveOperation"]["recommendation"], "приостановка")
+        queue = run('{ incidentQueue(search: "Снятие приостановки") { id } }', "operator")
+        incident_id = queue.data["incidentQueue"][0]["id"]
+        released = run(
+            "mutation { releaseSuspension(incidentId: %d, comment: \"ложная приостановка\") { status } }" % incident_id,
+            "operator",
+        )
+        self.assertIsNone(released.errors, released.errors)
+        self.assertEqual(released.data["releaseSuspension"]["status"], "ложное срабатывание")
+        refused = run(
+            """
+            mutation {
+              receiveOperation(
+                cardId: %d
+                channelCode: "internet"
+                countryCode: "BY"
+                amount: "16.00"
+                currency: "BYN"
+                recipient: "Отклонение не снимается"
+                limitChecked: true
+                authMode: "отказ"
+                authResult: "отказ"
+              ) { recommendation }
+            }
+            """
+            % card_id
+        )
+        self.assertEqual(refused.data["receiveOperation"]["recommendation"], "отклонение")
+        declined = run('{ incidentQueue(search: "Отклонение не снимается") { id } }', "operator")
+        denied = run(
+            "mutation { releaseSuspension(incidentId: %d, comment: \"хочу снять\") { id } }"
+            % declined.data["incidentQueue"][0]["id"],
+            "operator",
+        )
+        self.assertIsNotNone(denied.errors)
+        self.assertIn("приостановка", denied.errors[0].message)
+
+    def test_score_above_limit_is_saved_with_the_operation(self) -> None:
+        card_id = active_card_id()
+        for weight in (60, 50):
+            drafted = run(
+                """
+                mutation {
+                  draftRule(
+                    condition: "сумма от 1 BYN вне Беларуси, вклад %d"
+                    scoreWeight: %d
+                    incidentIds: [1]
+                    minAmount: "1"
+                    amountCurrency: "BYN"
+                    countryNot: "BY"
+                  ) { id }
+                }
+                """
+                % (weight, weight),
+                "analyst",
+            )
+            self.assertIsNone(drafted.errors, drafted.errors)
+            approved = run(
+                "mutation { decideRule(ruleId: %d, approved: true) { state } }" % drafted.data["draftRule"]["id"],
+                "head",
+            )
+            self.assertIsNone(approved.errors, approved.errors)
+        created = run(
+            """
+            mutation {
+              receiveOperation(
+                cardId: %d
+                channelCode: "pos"
+                countryCode: "PL"
+                amount: "21.00"
+                currency: "BYN"
+                recipient: "Сумма весов больше ста"
+                limitChecked: true
+              ) { id score recommendation }
+            }
+            """
+            % card_id
+        )
+        self.assertIsNone(created.errors, created.errors)
+        card = created.data["receiveOperation"]
+        self.assertEqual(card["score"], 100)
+        self.assertEqual(card["recommendation"], "отклонение")
+        queue = run('{ incidentQueue(search: "Сумма весов больше ста") { id score } }', "analyst")
+        self.assertEqual(queue.data["incidentQueue"][0]["score"], 100)
+
+    def test_last_administrator_keeps_the_role(self) -> None:
+        denied = run(
+            """
+            mutation {
+              updateStaff(userId: 4, role: "оператор", fullName: "Гриб Алексей") { role }
+            }
+            """,
+            "admin",
+        )
+        self.assertIsNotNone(denied.errors)
+        self.assertIn("единственной учётной записи администратора", denied.errors[0].message)
+        staff = run("{ staff { id role } }", "admin")
+        admin = next(item for item in staff.data["staff"] if item["id"] == 4)
+        self.assertEqual(admin["role"], "администратор")
+
+    def test_contour_hides_private_data(self) -> None:
+        denied = run("{ intakeForm { cards { id } } }", contour=False)
+        self.assertIsNotNone(denied.errors)
+        self.assertIn("не подтверждён", denied.errors[0].message)
+        blocked = run(
+            """
+            mutation {
+              receiveOperation(
+                cardId: 1
+                channelCode: "pos"
+                countryCode: "BY"
+                amount: "1.00"
+                currency: "BYN"
+                recipient: "без контура"
+                limitChecked: true
+              ) { recommendation }
+            }
+            """,
+            contour=False,
+        )
+        self.assertIsNotNone(blocked.errors)
+        self.assertIn("не подтверждён", blocked.errors[0].message)
+        form = run("{ intakeForm { cards { id maskedPan status } } }")
+        self.assertIsNone(form.errors, form.errors)
+        self.assertNotIn("holder", str(form.data).lower())
+        leaked = run("{ intakeForm { cards { holderName } } }")
+        self.assertIsNotNone(leaked.errors)
+
+    def test_password_uses_a_private_salt(self) -> None:
+        import hashlib
+
+        from services.access import passwords
+        from shared.db import session
+
+        first = passwords.hash_password("secret")
+        second = passwords.hash_password("secret")
+        self.assertNotEqual(first, second)
+        self.assertTrue(passwords.verify_password("secret", first))
+        self.assertFalse(passwords.verify_password("other", first))
+        digest = hashlib.sha256(b"legacy-pass").hexdigest()
+        with session("access") as connection:
+            connection.execute(
+                """
+                INSERT INTO users (id, login, password_hash, role, status, full_name)
+                VALUES (50, 'legacy', ?, 'оператор', 'действует', 'Старый Хеш')
+                """,
+                (digest,),
+            )
+        logged = run('mutation { login(userLogin: "legacy", password: "legacy-pass") { user { id } } }')
+        self.assertIsNone(logged.errors, logged.errors)
+        with session("access") as connection:
+            stored = connection.execute("SELECT password_hash FROM users WHERE id = 50").fetchone()[0]
+        self.assertTrue(stored.startswith("scrypt$"))
+        self.assertNotEqual(stored, digest)
+        self.assertNotIn("legacy-pass", stored)
+
+    def test_grpc_rejects_a_spoofed_actor(self) -> None:
+        import grpc
+
+        from graphql_api.clients.grpc_clients import GrpcIncidentsClient
+        from grpc_gen import monitoring_pb2 as pb
+        from grpc_gen import monitoring_pb2_grpc as rpc
+        from shared.call_context import staff_token
+        from shared.errors import BusinessError
+
+        channel = grpc.insecure_channel(os.environ["INCIDENTS_ADDR"])
+        stub = rpc.IncidentsServiceStub(channel)
+        with self.assertRaises(grpc.RpcError) as caught:
+            stub.ListIncidents(pb.Void(), timeout=5)
+        self.assertEqual(caught.exception.code(), grpc.StatusCode.UNAUTHENTICATED)
+        staff_token.set(token_for("operator"))
+        try:
+            with self.assertRaises(BusinessError) as rejected:
+                GrpcIncidentsClient().release(
+                    incident_id=1,
+                    user_id=3,
+                    actor_role="руководитель",
+                    comment="подмена",
+                    amount="1.00",
+                    amount_currency="BYN",
+                    threshold_amount="200.00",
+                    threshold_currency="BYN",
+                    recommendation="приостановка",
+                )
+        finally:
+            staff_token.set(None)
+        self.assertIn("не совпадает", str(rejected.exception))
+
+    def test_zz_logout_drops_the_request_user(self) -> None:
+        issued = run('mutation { login(userLogin: "head", password: "head") { token } }')
+        self.assertIsNone(issued.errors, issued.errors)
+        result = schema.execute_sync(
+            """
+            mutation {
+              logout { message }
+              setThreshold(amount: "10.00", currency: "BYN") { message }
+            }
+            """,
+            context_value=build_context(f"Bearer {issued.data['login']['token']}", os.environ["CONTOUR_TOKEN"]),
+        )
+        self.assertEqual(result.data["logout"]["message"], "Сессия завершена")
+        self.assertIsNone(result.data["setThreshold"])
+        self.assertIn("Войдите снова", result.errors[0].message)
+
+    def test_failed_publish_does_not_keep_the_operation(self) -> None:
+        from unittest.mock import patch
+
+        from services.operations.service import register_operation
+        from shared.db import session
+        from shared.errors import BusinessError
+
+        card_id = active_card_id()
+        with session("operations") as connection:
+            before = connection.execute("SELECT COUNT(*) FROM operations").fetchone()[0]
+        with patch(
+            "services.operations.service.publish_event",
+            side_effect=BusinessError("Событие не доставлено в брокер"),
+        ):
+            with self.assertRaises(BusinessError) as caught:
+                register_operation(
+                    card_id,
+                    "pos",
+                    "BY",
+                    None,
+                    "3.00",
+                    "BYN",
+                    "Сбой публикации",
+                    True,
+                )
+        self.assertIn("не доставлено", str(caught.exception))
+        with session("operations") as connection:
+            after = connection.execute("SELECT COUNT(*) FROM operations").fetchone()[0]
+        self.assertEqual(before, after)
+
+    def test_block_rejects_a_missing_incident(self) -> None:
+        import grpc
+
+        from graphql_api.clients.grpc_clients import GrpcCardsClient
+        from grpc_gen import monitoring_pb2 as pb
+        from grpc_gen import monitoring_pb2_grpc as rpc
+        from shared.call_context import staff_token
+        from shared.errors import NotFoundError
+
+        channel = grpc.insecure_channel(os.environ["CARDS_ADDR"])
+        stub = rpc.CardsServiceStub(channel)
+        with self.assertRaises(grpc.RpcError) as anonymous:
+            stub.BlockCard(
+                pb.BlockCardRequest(card_id=1, incident_id=1, decision_id=1, user_id=0, reason="нет полномочий"),
+                metadata=(("x-service-token", os.environ["GRPC_SERVICE_TOKEN"]),),
+                timeout=5,
+            )
+        self.assertEqual(anonymous.exception.code(), grpc.StatusCode.UNAUTHENTICATED)
+        staff_token.set(token_for("analyst"))
+        try:
+            with self.assertRaises(NotFoundError) as missing:
+                GrpcCardsClient().block_card(1, 99999, 1, 2, "подмена")
+        finally:
+            staff_token.set(None)
+        self.assertIn("не найден", str(missing.exception))
+
+    def test_kafka_confirms_only_a_handled_message(self) -> None:
+        from types import SimpleNamespace
+
+        from shared.kafka_bus import deliver
+
+        class FakeConsumer:
+            def __init__(self) -> None:
+                self.committed = 0
+                self.sought: list[int] = []
+
+            def commit(self) -> None:
+                self.committed += 1
+
+            def seek(self, partition, offset: int) -> None:
+                del partition
+                self.sought.append(offset)
+
+        consumer = FakeConsumer()
+        message = SimpleNamespace(offset=7, value={"event_id": "a"})
+        self.assertTrue(deliver(consumer, "tp", message, lambda payload: None))
+        self.assertEqual(consumer.committed, 1)
+
+        def fail(payload) -> None:
+            del payload
+            raise RuntimeError("сбой обработки")
+
+        self.assertFalse(deliver(consumer, "tp", message, fail))
+        self.assertEqual(consumer.committed, 1)
+        self.assertEqual(consumer.sought, [7])
 
 
 if __name__ == "__main__":

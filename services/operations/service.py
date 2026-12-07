@@ -1,13 +1,19 @@
-"""Приём сообщения и справочники. Оценку риска этот сервис не вызывает."""
+"""Приём операции: карточка, сохранение, оценка риска. Инцидент открывает сервис инцидентов по событию."""
 
+import time
+from dataclasses import asdict
 from datetime import datetime
 from decimal import Decimal
 
+from shared.cache import drop, get_json, put_json
 from shared.errors import BusinessError, NotFoundError
+from shared.trace import scenario
 
 from services.operations import store
 from services.operations.models import AuthRequest, DictionaryItem, Operation
 from shared.kafka_bus import publish_event
+
+STOPPED = {"приостановка", "отклонение", "отказ"}
 
 TABLES = {"channel": "channels", "country": "countries", "category": "categories"}
 COLUMN = {"channel": "channel_id", "country": "country_id", "category": "category_id"}
@@ -57,7 +63,52 @@ def get_operation(operation_id: int) -> Operation:
     return store.get_operation(operation_id)
 
 
+def _dictionary(table: str, code: str) -> DictionaryItem | None:
+    # Добавлено: канал, страна и категория берутся из кеша. Сброс — при правке справочника.
+    key = f"dict:{table}:{code}"
+    cached = get_json(key)
+    if isinstance(cached, dict):
+        return DictionaryItem(**cached)
+    item = store.find_dictionary(table, code)
+    if item is not None:
+        put_json(key, asdict(item))
+    return item
+
+
 def register_operation(
+    card_id: int,
+    channel_code: str,
+    country_code: str,
+    category_code: str | None,
+    amount: str,
+    currency: str,
+    recipient: str,
+    limit_checked: bool,
+    auth_mode: str | None = None,
+    auth_result: str | None = None,
+    device_summary: str | None = None,
+    merchant_summary: str | None = None,
+    external_verdict: str | None = None,
+) -> Operation:
+    with scenario("приём операции"):
+        return _register_operation(
+            card_id,
+            channel_code,
+            country_code,
+            category_code,
+            amount,
+            currency,
+            recipient,
+            limit_checked,
+            auth_mode,
+            auth_result,
+            device_summary,
+            merchant_summary,
+            external_verdict,
+        )
+
+
+def _register_operation(
     card_id: int,
     channel_code: str,
     country_code: str,
@@ -76,15 +127,15 @@ def register_operation(
         raise BusinessError("Сумма должна быть больше нуля")
     if not recipient.strip():
         raise BusinessError("Укажите получателя")
-    channel = store.find_dictionary("channels", channel_code)
-    country = store.find_dictionary("countries", country_code)
+    channel = _dictionary("channels", channel_code)
+    country = _dictionary("countries", country_code)
     if channel is None:
         raise NotFoundError(f"Канал {channel_code} не найден")
     if country is None:
         raise NotFoundError(f"Страна {country_code} не найдена")
     category_id = None
     if category_code:
-        category = store.find_dictionary("categories", category_code)
+        category = _dictionary("categories", category_code)
         if category is None:
             raise NotFoundError(f"Категория получателя {category_code} не найдена")
         category_id = category.id
@@ -106,22 +157,58 @@ def register_operation(
         }
     elif auth_mode:
         raise BusinessError("Режим аутентификации относится только к интернет-операции")
-    operation = store.register(
-        {
-            "card_id": card_id,
-            "channel_id": channel.id,
-            "country_id": country.id,
-            "category_id": category_id,
-            "amount": amount,
-            "currency": currency,
-            "recipient": recipient.strip(),
-            "limit_checked": 1 if limit_checked else 0,
-            "created_at": now,
-        },
-        auth,
-    )
-    publish_event("operation.registered", "операция", operation.id)
+    from grpc_gen.internal import cards, incidents, risk
+
+    card = cards.get_card(card_id)
+    payload = {
+        "card_id": card_id,
+        "channel_id": channel.id,
+        "country_id": country.id,
+        "category_id": category_id,
+        "amount": amount,
+        "currency": currency,
+        "recipient": recipient.strip(),
+        "limit_checked": 1 if limit_checked else 0,
+        "created_at": now,
+    }
+    done: dict = {}
+
+    def before_commit(operation_id: int) -> None:
+        publish_event("operation.registered", "операция", operation_id)
+        done["assessment"] = risk.assess(
+            subject_type="операция",
+            subject_id=operation_id,
+            amount=amount,
+            currency=currency,
+            country_code=country_code,
+            category_code=category_code,
+            card_status=card.status,
+            channel_code=channel_code,
+            created_at=now,
+            limit_checked=limit_checked,
+            auth_mode=auth_mode,
+            auth_result=auth_result,
+            device_summary=device_summary,
+            merchant_summary=merchant_summary,
+            external_verdict=external_verdict,
+        )
+
+    operation = store.register(payload, auth, before_commit=before_commit)
+    assessment = done["assessment"]
+    if assessment.recommendation in STOPPED:
+        _await_incident(incidents, assessment.id)
     return operation
+
+
+def _await_incident(incidents, assessment_id: int) -> None:
+    # Добавлено: приём не считается успешным, пока по событию не открыт инцидент.
+    # Ожидание ограничено 8 с, иначе операция завершается ошибкой.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if incidents.find_by_assessment(assessment_id) is not None:
+            return
+        time.sleep(0.05)
+    raise BusinessError("Инцидент по оценке не открыт")
 
 
 def add_dictionary(actor_role: str, kind: str, code: str, name: str) -> DictionaryItem:
@@ -132,7 +219,9 @@ def add_dictionary(actor_role: str, kind: str, code: str, name: str) -> Dictiona
         raise BusinessError("Неизвестный справочник")
     if not code.strip() or not name.strip():
         raise BusinessError("Код и наименование справочника обязательны")
-    return store.insert_dictionary(table, code.strip(), name.strip())
+    item = store.insert_dictionary(table, code.strip(), name.strip())
+    drop(f"dict:{table}:{item.code}")
+    return item
 
 
 def remove_dictionary(actor_role: str, kind: str, item_id: int) -> DictionaryItem:
@@ -150,6 +239,7 @@ def remove_dictionary(actor_role: str, kind: str, item_id: int) -> DictionaryIte
         "category": store.get_category,
     }[kind](item_id)
     store.delete_dictionary(table, item_id)
+    drop(f"dict:{table}:{current.code}")
     return current
 
 

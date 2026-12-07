@@ -227,6 +227,7 @@ message AssessRequest {
   optional string device_summary = 12;
   optional string merchant_summary = 13;
   optional string external_verdict = 14;
+  optional string auth_result = 15;
 }
 
 message ScoreModel {
@@ -357,6 +358,7 @@ message ReleaseRequest {
   string amount_currency = 6;
   string threshold_amount = 7;
   string threshold_currency = 8;
+  string recommendation = 9;
 }
 
 message ReviewRequest {
@@ -428,6 +430,32 @@ message AddAuditRequest {
   int32 object_id = 4;
 }
 
+message SessionUser {
+  int32 id = 1;
+  string login = 2;
+  string role = 3;
+  string status = 4;
+  string full_name = 5;
+}
+
+message Session {
+  string token = 1;
+  SessionUser user = 2;
+}
+
+message OpenSessionRequest {
+  string login = 1;
+  string password = 2;
+}
+
+message TokenRequest {
+  string token = 1;
+}
+
+message CloseSessionReply {
+  bool closed = 1;
+}
+
 service CardsService {
   rpc ListClients(Void) returns (ClientList);
   rpc GetClient(IdRequest) returns (Client);
@@ -496,4 +524,7 @@ service AccessService {
   rpc UpdateUser(UpdateUserRequest) returns (User);
   rpc DisableUser(DisableUserRequest) returns (User);
   rpc AddAudit(AddAuditRequest) returns (AuditRecord);
+  rpc OpenSession(OpenSessionRequest) returns (Session);
+  rpc ResolveSession(TokenRequest) returns (SessionUser);
+  rpc CloseSession(TokenRequest) returns (CloseSessionReply);
 }

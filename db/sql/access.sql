@@ -1,11 +1,11 @@
--- Сервис доступа. В password_hash лежит только хеш, само значение пароля не хранится.
+-- Сервис доступа. В password_hash лежит scrypt с индивидуальной солью, само значение пароля не хранится.
 
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
     login TEXT NOT NULL UNIQUE CHECK (length(trim(login)) > 0),
-    password_hash TEXT NOT NULL CHECK (length(password_hash) = 64),
+    password_hash TEXT NOT NULL CHECK (length(password_hash) >= 64),
     role TEXT NOT NULL CHECK (role IN ('оператор', 'аналитик', 'руководитель', 'администратор')),
     status TEXT NOT NULL CHECK (status IN ('действует', 'отключена')),
     full_name TEXT NOT NULL CHECK (length(trim(full_name)) > 0)

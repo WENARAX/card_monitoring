@@ -74,7 +74,7 @@ def find_by_assessment(assessment_id: int) -> Incident | None:
     return Incident(**dict(row))
 
 
-def insert_incident(assessment_id: int, detected_at: str) -> Incident:
+def insert_incident(assessment_id: int, detected_at: str, before_commit=None) -> Incident:
     with session(SERVICE) as connection:
         existing = connection.execute(
             "SELECT id FROM incidents WHERE assessment_id = ?",
@@ -87,10 +87,12 @@ def insert_incident(assessment_id: int, detected_at: str) -> Incident:
             "INSERT INTO incidents (id, assessment_id, status, detected_at) VALUES (?, ?, 'открыт', ?)",
             (new_id, assessment_id, detected_at),
         )
+        if before_commit is not None:
+            before_commit(new_id)
     return get_incident(new_id)
 
 
-def insert_decision(incident_id: int, user_id: int, outcome: str, comment: str, created_at: str) -> Decision:
+def insert_decision(incident_id: int, user_id: int, outcome: str, comment: str, created_at: str, before_commit=None) -> Decision:
     with session(SERVICE) as connection:
         new_id = connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM decisions").fetchone()[0]
         connection.execute(
@@ -101,4 +103,6 @@ def insert_decision(incident_id: int, user_id: int, outcome: str, comment: str, 
             (new_id, incident_id, user_id, outcome, comment, created_at),
         )
         connection.execute("UPDATE incidents SET status = ? WHERE id = ?", (outcome, incident_id))
+        if before_commit is not None:
+            before_commit(new_id)
     return get_decision(new_id)

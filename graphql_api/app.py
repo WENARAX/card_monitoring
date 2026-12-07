@@ -1,4 +1,5 @@
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -31,6 +32,9 @@ class GraphQLHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         body = (WORKPLACE / name).read_bytes()
+        if name == "simulator.js":
+            token = json.dumps(os.environ.get("CONTOUR_TOKEN", ""))
+            body = body.replace(b"__CONTOUR_TOKEN_JSON__", token.encode("utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", TYPES[Path(name).suffix])
         self.send_header("Content-Length", str(len(body)))
@@ -51,7 +55,7 @@ class GraphQLHandler(BaseHTTPRequestHandler):
         result = schema.execute_sync(
             body.get("query", ""),
             variable_values=body.get("variables"),
-            context_value=build_context(self.headers.get("Authorization")),
+            context_value=build_context(self.headers.get("Authorization"), self.headers.get("X-Contour-Token")),
         )
         payload: dict = {"data": result.data}
         if result.errors:

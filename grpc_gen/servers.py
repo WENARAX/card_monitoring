@@ -1,5 +1,6 @@
 """gRPC-серверы сервисов. Ошибки предметной области становятся статусами вызова."""
 
+import os
 from concurrent import futures
 
 import grpc
@@ -7,12 +8,14 @@ import grpc
 from grpc_gen import mapping as m
 from grpc_gen import monitoring_pb2 as pb
 from grpc_gen import monitoring_pb2_grpc as rpc
+from grpc_gen.caller import ServiceAuthInterceptor
 from services.access import service as access
 from services.cards import service as cards
 from services.incidents import service as incidents
 from services.operations import service as operations
 from services.risk import service as risk
 from shared.errors import BusinessError, NotFoundError
+from shared.log import logger
 
 
 class Running:
@@ -25,12 +28,19 @@ class Running:
 
 
 def guard(context, action):
+    # Добавлено: предметная ошибка уходит клиенту статусом gRPC и пишется в журнал.
+    # Непредвиденный сбой не маскируется под успешный ответ.
     try:
         return action()
     except NotFoundError as exc:
+        logger().info("gRPC NOT_FOUND: %s", exc)
         context.abort(grpc.StatusCode.NOT_FOUND, str(exc))
     except BusinessError as exc:
+        logger().info("gRPC FAILED_PRECONDITION: %s", exc)
         context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(exc))
+    except Exception:
+        logger().exception("необработанная ошибка gRPC")
+        raise
 
 
 class CardsApi(rpc.CardsServiceServicer):
@@ -191,6 +201,7 @@ class RiskApi(rpc.RiskServiceServicer):
                     request.device_summary if request.HasField("device_summary") else None,
                     request.merchant_summary if request.HasField("merchant_summary") else None,
                     request.external_verdict if request.HasField("external_verdict") else None,
+                    request.auth_result if request.HasField("auth_result") else None,
                 )
             ),
         )
@@ -311,6 +322,7 @@ class IncidentsApi(rpc.IncidentsServiceServicer):
                     request.amount_currency,
                     request.threshold_amount,
                     request.threshold_currency,
+                    request.recommendation,
                 )
             ),
         )
@@ -363,9 +375,42 @@ class AccessApi(rpc.AccessServiceServicer):
     def AddAudit(self, request, context):
         return guard(context, lambda: m.audit_pb(access.add_audit(request.user_id, request.action, request.object_type, request.object_id)))
 
+    def OpenSession(self, request, context):
+        def action():
+            token, user = access.open_session(request.login, request.password)
+            reply = pb.Session(token=token)
+            reply.user.CopyFrom(
+                pb.SessionUser(id=user.id, login=user.login, role=user.role, status=user.status, full_name=user.full_name)
+            )
+            return reply
+
+        return guard(context, action)
+
+    def ResolveSession(self, request, context):
+        def action():
+            user = access.resolve_session(request.token)
+            return pb.SessionUser(id=user.id, login=user.login, role=user.role, status=user.status, full_name=user.full_name)
+
+        return guard(context, action)
+
+    def CloseSession(self, request, context):
+        return guard(context, lambda: pb.CloseSessionReply(closed=_closed(request.token)))
+
+
+def _closed(token: str) -> bool:
+    access.close_session(token)
+    return True
+
 
 def serve(name: str, port: int) -> Running:
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
+    if not os.environ.get("GRPC_SERVICE_TOKEN", "").strip():
+        raise RuntimeError("Не задан ключ внутренних вызовов GRPC_SERVICE_TOKEN")
+    if name == "access" and not os.environ.get("JWT_SECRET", "").strip():
+        raise RuntimeError("Не задан секрет JWT. Установите переменную окружения JWT_SECRET")
+    server = grpc.server(
+        futures.ThreadPoolExecutor(max_workers=8),
+        interceptors=(ServiceAuthInterceptor(name),),
+    )
     binders = {
         "cards": (rpc.add_CardsServiceServicer_to_server, CardsApi()),
         "operations": (rpc.add_OperationsServiceServicer_to_server, OperationsApi()),

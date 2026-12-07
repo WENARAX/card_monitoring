@@ -2211,6 +2211,21 @@ class AccessServiceStub(object):
                 request_serializer=monitoring__pb2.AddAuditRequest.SerializeToString,
                 response_deserializer=monitoring__pb2.AuditRecord.FromString,
                 _registered_method=True)
+        self.OpenSession = channel.unary_unary(
+                '/monitoring.v1.AccessService/OpenSession',
+                request_serializer=monitoring__pb2.OpenSessionRequest.SerializeToString,
+                response_deserializer=monitoring__pb2.Session.FromString,
+                _registered_method=True)
+        self.ResolveSession = channel.unary_unary(
+                '/monitoring.v1.AccessService/ResolveSession',
+                request_serializer=monitoring__pb2.TokenRequest.SerializeToString,
+                response_deserializer=monitoring__pb2.SessionUser.FromString,
+                _registered_method=True)
+        self.CloseSession = channel.unary_unary(
+                '/monitoring.v1.AccessService/CloseSession',
+                request_serializer=monitoring__pb2.TokenRequest.SerializeToString,
+                response_deserializer=monitoring__pb2.CloseSessionReply.FromString,
+                _registered_method=True)
 
 
 class AccessServiceServicer(object):
@@ -2264,6 +2279,24 @@ class AccessServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def OpenSession(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ResolveSession(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CloseSession(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_AccessServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -2306,6 +2339,21 @@ def add_AccessServiceServicer_to_server(servicer, server):
                     servicer.AddAudit,
                     request_deserializer=monitoring__pb2.AddAuditRequest.FromString,
                     response_serializer=monitoring__pb2.AuditRecord.SerializeToString,
+            ),
+            'OpenSession': grpc.unary_unary_rpc_method_handler(
+                    servicer.OpenSession,
+                    request_deserializer=monitoring__pb2.OpenSessionRequest.FromString,
+                    response_serializer=monitoring__pb2.Session.SerializeToString,
+            ),
+            'ResolveSession': grpc.unary_unary_rpc_method_handler(
+                    servicer.ResolveSession,
+                    request_deserializer=monitoring__pb2.TokenRequest.FromString,
+                    response_serializer=monitoring__pb2.SessionUser.SerializeToString,
+            ),
+            'CloseSession': grpc.unary_unary_rpc_method_handler(
+                    servicer.CloseSession,
+                    request_deserializer=monitoring__pb2.TokenRequest.FromString,
+                    response_serializer=monitoring__pb2.CloseSessionReply.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -2524,6 +2572,87 @@ class AccessService(object):
             '/monitoring.v1.AccessService/AddAudit',
             monitoring__pb2.AddAuditRequest.SerializeToString,
             monitoring__pb2.AuditRecord.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def OpenSession(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/monitoring.v1.AccessService/OpenSession',
+            monitoring__pb2.OpenSessionRequest.SerializeToString,
+            monitoring__pb2.Session.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ResolveSession(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/monitoring.v1.AccessService/ResolveSession',
+            monitoring__pb2.TokenRequest.SerializeToString,
+            monitoring__pb2.SessionUser.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CloseSession(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/monitoring.v1.AccessService/CloseSession',
+            monitoring__pb2.TokenRequest.SerializeToString,
+            monitoring__pb2.CloseSessionReply.FromString,
             options,
             channel_credentials,
             insecure,

@@ -13,10 +13,10 @@ function authHeaders() {
   return headers;
 }
 
-async function gql(query, variables) {
+async function gql(query, variables, extraHeaders) {
   const response = await fetch("/graphql", {
     method: "POST",
-    headers: authHeaders(),
+    headers: Object.assign(authHeaders(), extraHeaders || {}),
     body: JSON.stringify({ query, variables }),
   });
   const payload = await response.json();

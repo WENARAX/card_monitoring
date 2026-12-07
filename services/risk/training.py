@@ -22,7 +22,7 @@ def list_algorithms() -> list[str]:
     return list(ALGORITHMS)
 
 
-def train(algorithm: str, samples: list[dict], author_id: int) -> dict:
+def train(algorithm: str, samples: list[dict], author_id: int, before_commit=None) -> dict:
     if algorithm not in ALGORITHMS:
         names = ", ".join(ALGORITHMS)
         raise BusinessError(f"Выберите алгоритм: {names}")
@@ -58,6 +58,8 @@ def train(algorithm: str, samples: list[dict], author_id: int) -> dict:
             """,
             (new_id, algorithm, len(samples), created_at, str(path), author_id),
         )
+        if before_commit is not None:
+            before_commit(new_id)
     return {"id": new_id, "algorithm": algorithm, "state": "проект", "sampleCount": len(samples)}
 
 
@@ -113,7 +115,7 @@ def list_models() -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def activate(model_id: int) -> dict:
+def activate(model_id: int, before_commit=None) -> dict:
     ensure()
     with session(SERVICE) as connection:
         row = connection.execute("SELECT state FROM score_models WHERE id = ?", (model_id,)).fetchone()
@@ -123,13 +125,17 @@ def activate(model_id: int) -> dict:
             raise BusinessError("Включить можно только проект модели")
         connection.execute("UPDATE score_models SET state = 'архив' WHERE state = 'действует'")
         connection.execute("UPDATE score_models SET state = 'действует' WHERE id = ?", (model_id,))
+        if before_commit is not None:
+            before_commit(model_id)
     return {"id": model_id, "state": "действует"}
 
 
-def archive_active() -> int:
+def archive_active(before_commit=None) -> int:
     ensure()
     with session(SERVICE) as connection:
         connection.execute("UPDATE score_models SET state = 'архив' WHERE state = 'действует'")
+        if before_commit is not None:
+            before_commit(0)
         left = connection.execute("SELECT COUNT(*) FROM score_models WHERE state = 'действует'").fetchone()[0]
     return int(left)
 

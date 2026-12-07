@@ -112,7 +112,7 @@ def _next(connection, table: str) -> int:
     return connection.execute(f"SELECT COALESCE(MAX(id), 0) + 1 FROM {table}").fetchone()[0]
 
 
-def save_assessment(subject_type: str, subject_id: int, score: int, recommendation: str, created_at: str, hits: list[tuple[int, int]], score_source: str = "правила", model_id: int | None = None, features_json: str = "") -> Assessment:
+def save_assessment(subject_type: str, subject_id: int, score: int, recommendation: str, created_at: str, hits: list[tuple[int, int]], score_source: str = "правила", model_id: int | None = None, features_json: str = "", before_commit=None) -> Assessment:
     with session(SERVICE) as connection:
         existing = connection.execute(
             "SELECT id FROM assessments WHERE subject_type = ? AND subject_id = ?",
@@ -136,6 +136,8 @@ def save_assessment(subject_type: str, subject_id: int, score: int, recommendati
                 "INSERT INTO rule_hits (id, rule_id, assessment_id, weight) VALUES (?, ?, ?, ?)",
                 (hit_id, rule_id, new_id, weight),
             )
+        if before_commit is not None:
+            before_commit(new_id)
     return get_assessment(new_id)
 
 
@@ -160,12 +162,14 @@ def save_rule(condition: str, score_weight: int, author_id: int, created_at: str
     return get_rule(new_id)
 
 
-def update_rule_state(rule_id: int, state: str, approver_id: int, decided_at: str) -> Rule:
+def update_rule_state(rule_id: int, state: str, approver_id: int, decided_at: str, before_commit=None) -> Rule:
     with session(SERVICE) as connection:
         connection.execute(
             "UPDATE rules SET state = ?, approver_id = ?, decided_at = ? WHERE id = ?",
             (state, approver_id, decided_at, rule_id),
         )
+        if before_commit is not None:
+            before_commit(rule_id)
     return get_rule(rule_id)
 
 

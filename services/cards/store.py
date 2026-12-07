@@ -72,7 +72,7 @@ def list_blocks(card_id: int) -> list[Block]:
     return [Block(**dict(row)) for row in rows]
 
 
-def block_card(card_id: int, incident_id: int, decision_id: int, user_id: int, reason: str, blocked_at: str) -> Block:
+def block_card(card_id: int, incident_id: int, decision_id: int, user_id: int, reason: str, blocked_at: str, before_commit=None) -> Block:
     if not reason.strip():
         raise BusinessError("Укажите причину блокировки")
     with session(SERVICE) as connection:
@@ -90,4 +90,6 @@ def block_card(card_id: int, incident_id: int, decision_id: int, user_id: int, r
             (new_id, card_id, incident_id, decision_id, user_id, reason.strip(), blocked_at),
         )
         connection.execute("UPDATE cards SET status = 'заблокирована' WHERE id = ?", (card_id,))
+        if before_commit is not None:
+            before_commit(new_id)
     return list_blocks(card_id)[-1]

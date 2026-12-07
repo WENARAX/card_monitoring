@@ -18,6 +18,12 @@ type BlockViewType {
   authorRole: String!
 }
 
+type ContourResultType {
+  id: Int!
+  score: Int!
+  recommendation: String!
+}
+
 type DecisionViewType {
   outcome: String!
   comment: String!
@@ -68,11 +74,17 @@ type IncidentQueueItemType {
   operationId: Int
 }
 
+type IntakeCardType {
+  id: Int!
+  maskedPan: String!
+  status: String!
+}
+
 type IntakeFormType {
   channels: [DictionaryItemType!]!
   countries: [DictionaryItemType!]!
   categories: [DictionaryItemType!]!
-  cards: [MonitoredCardType!]!
+  cards: [IntakeCardType!]!
 }
 
 type LoginResultType {
@@ -95,14 +107,18 @@ type MonitoredCardType {
 }
 
 type Mutation {
-  """Вход сотрудника. В ответе JWT, пароль не возвращается"""
+  """
+  Вход сотрудника. Токен выпускает Access Service, пароль не возвращается
+  """
   login(userLogin: String!, password: String!): LoginResultType
 
-  """Завершает активную сессию"""
+  """Завершает активную сессию и снимает пользователя с контекста запроса"""
   logout: ActionResultType
 
-  """Приём сообщения внешнего контура и оценка риска"""
-  receiveOperation(cardId: Int!, channelCode: String!, countryCode: String!, amount: String!, currency: String!, recipient: String!, limitChecked: Boolean!, categoryCode: String = null, authMode: String = null, authResult: String = null, deviceSummary: String = null, merchantSummary: String = null, externalVerdict: String = null): OperationCardType
+  """
+  Приём сообщения доверенного внешнего контура. Подробная карточка не отдаётся
+  """
+  receiveOperation(cardId: Int!, channelCode: String!, countryCode: String!, amount: String!, currency: String!, recipient: String!, limitChecked: Boolean!, categoryCode: String = null, authMode: String = null, authResult: String = null, deviceSummary: String = null, merchantSummary: String = null, externalVerdict: String = null): ContourResultType
 
   """Оператор снимает приостановку в пределах порога"""
   releaseSuspension(incidentId: Int!, comment: String!): IncidentQueueItemType
@@ -200,7 +216,7 @@ type Query {
   operatorThreshold: ThresholdType!
 
   """
-  Данные имитатора внешнего контура. Сотрудник для этого запроса не нужен
+  Справочники и маски карточек для доверенного внешнего контура. Имена держателей не отдаются
   """
   intakeForm: IntakeFormType!
 }

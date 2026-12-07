@@ -1,6 +1,5 @@
 """Сборка ответов для сценариев из записки. К таблицам сервисов этот модуль не обращается."""
 
-import json
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -142,6 +141,13 @@ class Dictionaries:
     channels: list[DictionaryView]
     countries: list[DictionaryView]
     categories: list[DictionaryView]
+
+
+@dataclass(frozen=True)
+class IntakeCard:
+    id: int
+    masked_pan: str
+    status: str
 
 
 @dataclass(frozen=True)
@@ -485,7 +491,6 @@ def receive_operation(
     merchant_summary: str | None = None,
     external_verdict: str | None = None,
 ) -> OperationCard:
-    card = CLIENTS.cards.get_card(card_id)
     operation = CLIENTS.operations.register_operation(
         card_id=card_id,
         channel_code=channel_code,
@@ -501,70 +506,39 @@ def receive_operation(
         merchant_summary=merchant_summary,
         external_verdict=external_verdict,
     )
-    assessment = CLIENTS.risk.assess(
-        subject_type="операция",
-        subject_id=operation.id,
-        amount=operation.amount,
-        currency=operation.currency,
-        country_code=country_code,
-        category_code=category_code,
-        card_status=card.status,
-        channel_code=channel_code,
-        created_at=operation.created_at,
-        limit_checked=limit_checked,
-        auth_mode=auth_mode,
-        device_summary=device_summary,
-        merchant_summary=merchant_summary,
-        external_verdict=external_verdict,
-    )
-    if assessment.recommendation in STOPPED:
-        CLIENTS.incidents.open_incident(assessment.id, assessment.created_at)
     return get_operation_card(operation.id)
 
 
 def release_suspension(current, incident_id: int, comment: str) -> IncidentQueueItem:
     actor = _actor(current.id, current.role)
-    incident = CLIENTS.incidents.get_incident(incident_id)
-    facts = _incident_facts(incident)
-    threshold = CLIENTS.risk.current_threshold()
     CLIENTS.incidents.release(
         incident_id=incident_id,
         user_id=actor.id,
         actor_role=actor.role,
         comment=comment,
-        amount=facts["amount"],
-        amount_currency=facts["currency"],
-        threshold_amount=threshold.amount,
-        threshold_currency=threshold.currency,
+        amount="",
+        amount_currency="",
+        threshold_amount="",
+        threshold_currency="",
+        recommendation="",
     )
-    CLIENTS.access.add_audit(actor.id, "снял приостановку", "инцидент", incident_id)
     return _queue_item(incident_id)
 
 
 def review_incident(current, incident_id: int, outcome: str, comment: str) -> IncidentQueueItem:
     actor = _actor(current.id, current.role)
     CLIENTS.incidents.review(incident_id, actor.id, actor.role, outcome, comment)
-    CLIENTS.access.add_audit(actor.id, "зафиксировал решение", "инцидент", incident_id)
     return _queue_item(incident_id)
 
 
 def block_card(current, incident_id: int) -> ActionResult:
     actor = _actor(current.id, current.role)
-    if actor.role != "аналитик":
-        raise BusinessError("Блокировку карточки выполняет аналитик")
-    decision = CLIENTS.incidents.latest_decision(incident_id)
-    if decision is None or decision.outcome != "подтверждённое мошенничество":
-        raise BusinessError("Блокировка возможна только после подтверждённого мошенничества")
-    incident = CLIENTS.incidents.get_incident(incident_id)
-    card = _incident_facts(incident)["card"]
-    CLIENTS.cards.block_card(card.id, incident.id, decision.id, actor.id, decision.comment)
-    CLIENTS.access.add_audit(actor.id, "заблокировал карточку", "карточка", card.id)
+    CLIENTS.cards.block_card(0, incident_id, 0, actor.id, "подтверждённое мошенничество")
     return ActionResult(message="Карточка заблокирована")
 
 
 def draft_rule(current, condition: str, score_weight: int, incident_ids: list[int], min_amount: str | None = None, amount_currency: str | None = None, country_not: str | None = None, category_code: str | None = None) -> RuleView:
     actor = _actor(current.id, current.role)
-    CLIENTS.incidents.require_confirmed(incident_ids)
     rule = CLIENTS.risk.draft_rule(
         actor.role,
         actor.id,
@@ -576,14 +550,12 @@ def draft_rule(current, condition: str, score_weight: int, incident_ids: list[in
         country_not,
         category_code,
     )
-    CLIENTS.access.add_audit(actor.id, "создал проект правила", "правило", rule.id)
     return _rule_view(rule)
 
 
 def decide_rule(current, rule_id: int, approved: bool) -> RuleView:
     actor = _actor(current.id, current.role)
     rule = CLIENTS.risk.decide_rule(rule_id, actor.id, actor.role, approved)
-    CLIENTS.access.add_audit(actor.id, "утвердил правило" if approved else "отклонил правило", "правило", rule.id)
     return _rule_view(rule)
 
 
@@ -606,45 +578,25 @@ def list_score_models() -> list[ScoreModelView]:
 
 def train_model(current, algorithm: str) -> ScoreModelView:
     actor = _actor(current.id, current.role)
-    if actor.role != "аналитик":
-        raise BusinessError("Проект модели готовит аналитик")
-    samples = []
-    for incident in CLIENTS.incidents.list_incidents():
-        if incident.status == "ложное срабатывание":
-            label = 0
-        elif incident.status == "подтверждённое мошенничество":
-            label = 1
-        else:
-            continue
-        assessment = CLIENTS.risk.get_assessment(incident.assessment_id)
-        if not assessment.features_json:
-            continue
-        features = json.loads(assessment.features_json)
-        features["fraud"] = label
-        samples.append(features)
-    created = CLIENTS.risk.train_model(actor.role, actor.id, algorithm, samples)
-    CLIENTS.access.add_audit(actor.id, "создал проект модели", "модель", created["id"])
+    created = CLIENTS.risk.train_model(actor.role, actor.id, algorithm, [])
     return next(item for item in list_score_models() if item.id == created["id"])
 
 
 def activate_model(current, model_id: int) -> ScoreModelView:
     actor = _actor(current.id, current.role)
     CLIENTS.risk.activate_model(actor.role, model_id)
-    CLIENTS.access.add_audit(actor.id, "включил модель", "модель", model_id)
     return next(item for item in list_score_models() if item.id == model_id)
 
 
 def use_rules(current) -> ActionResult:
     actor = _actor(current.id, current.role)
     CLIENTS.risk.use_rules(actor.role)
-    CLIENTS.access.add_audit(actor.id, "оставил правила", "модель", 0)
     return ActionResult(message="Показатель снова считают правила")
 
 
 def set_threshold(current, amount: str, currency: str) -> ActionResult:
     actor = _actor(current.id, current.role)
     CLIENTS.risk.set_threshold(actor.id, actor.role, amount, currency)
-    CLIENTS.access.add_audit(actor.id, "изменил порог", "порог", actor.id)
     return ActionResult(message="Порог обновлён")
 
 
@@ -678,9 +630,19 @@ def remove_dictionary(current, kind: str, item_id: int) -> ActionResult:
     return ActionResult(message=f"Удалено значение {item.code}")
 
 
-def login(user_login: str, password: str) -> StaffView:
-    user = CLIENTS.access.authenticate(user_login, password)
-    return StaffView(**user.__dict__)
+def login(user_login: str, password: str) -> tuple[str, StaffView]:
+    token, user = CLIENTS.access.open_session(user_login, password)
+    return token, StaffView(
+        id=user.id,
+        login=user.login,
+        role=user.role,
+        status=user.status,
+        full_name=user.full_name,
+    )
+
+
+def logout(token: str) -> None:
+    CLIENTS.access.close_session(token)
 
 
 def dictionaries() -> Dictionaries:
@@ -692,6 +654,13 @@ def dictionaries() -> Dictionaries:
         countries=[view(item) for item in CLIENTS.operations.list_countries()],
         categories=[view(item) for item in CLIENTS.operations.list_categories()],
     )
+
+
+def intake_cards() -> list[IntakeCard]:
+    return [
+        IntakeCard(id=card.id, masked_pan=card.masked_pan, status=card.status)
+        for card in CLIENTS.cards.list_cards()
+    ]
 
 
 def monitored_cards() -> list[MonitoredCard]:

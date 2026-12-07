@@ -1,3 +1,4 @@
+-- Начальные дайджесты заменяются на scrypt с солью при первом запуске Access Service.
 INSERT INTO users (id, login, password_hash, role, status, full_name) VALUES
     (1, 'operator', '06e55b633481f7bb072957eabcf110c972e86691c3cfedabe088024bffe42f23', 'оператор', 'действует', 'Сидорова Мария'),
     (2, 'analyst', 'f44ceb062e35dfeea6ed7f8524d53bb0bff19f553e25cae7ef4850e4185ccbba', 'аналитик', 'действует', 'Ковалёв Пётр'),

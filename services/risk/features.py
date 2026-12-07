@@ -34,6 +34,7 @@ def build_features(
     device_summary: str | None = None,
     merchant_summary: str | None = None,
     external_verdict: str | None = None,
+    auth_result: str | None = None,
 ) -> dict[str, float]:
     hour = 0
     if created_at and "T" in created_at:
@@ -53,7 +54,7 @@ def build_features(
         "category_code": category_number,
         "auth_frictionless": 1.0 if auth_mode == "frictionless" else 0.0,
         "auth_challenge": 1.0 if auth_mode == "challenge" else 0.0,
-        "auth_refused": 1.0 if auth_mode == "отказ" else 0.0,
+        "auth_refused": 1.0 if auth_mode == "отказ" or auth_result == "отказ" else 0.0,
         "has_device": 1.0 if device_summary else 0.0,
         "has_merchant": 1.0 if merchant_summary else 0.0,
         "has_external_verdict": 1.0 if external_verdict else 0.0,

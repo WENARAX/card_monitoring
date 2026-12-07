@@ -1,24 +1,18 @@
-"""JWT и активная сессия в Redis. Пароль в токен не входит."""
+"""Контекст запроса шлюза. Выпуск JWT и Redis выполняет Access Service."""
 
-import json
+import hmac
 import os
-import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
 
-import jwt
-import redis
 from graphql import GraphQLError
+from shared.call_context import staff_token
+from shared.errors import BusinessError
 
-ALGORITHM = "HS256"
-PREFIX = "monitoring:session:"
 QUEUE_ROLES = {"оператор", "аналитик", "руководитель"}
 RULE_ROLES = {"аналитик", "руководитель"}
 HEAD_ROLES = {"руководитель"}
 ADMIN_ROLES = {"администратор"}
 STAFF_ROLES = {"оператор", "аналитик", "руководитель", "администратор"}
-
-_client = None
 
 
 class AuthError(Exception):
@@ -33,29 +27,9 @@ class CurrentUser:
     full_name: str
 
 
-def ttl_seconds() -> int:
-    return int(os.environ.get("SESSION_TTL_SECONDS", "7200"))
-
-
-def _secret() -> str:
-    return os.environ.get("JWT_SECRET", "monitoring-dev-secret")
-
-
-def redis_client():
-    global _client
-    if _client is None:
-        url = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
-        if url == "memory":
-            import fakeredis
-
-            _client = fakeredis.FakeRedis(decode_responses=True)
-        else:
-            _client = redis.Redis.from_url(url, decode_responses=True)
-    return _client
-
-
-def build_context(authorization: str | None) -> dict:
-    context = {"user": None, "auth_error": None, "token": None}
+def build_context(authorization: str | None, contour_token: str | None = None) -> dict:
+    staff_token.set(None)
+    context = {"user": None, "auth_error": None, "token": None, "contour_token": contour_token}
     if not authorization:
         return context
     scheme, _, token = authorization.partition(" ")
@@ -65,9 +39,14 @@ def build_context(authorization: str | None) -> dict:
     token = token.strip()
     context["token"] = token
     try:
-        context["user"] = resolve_token(token)
-    except AuthError as exc:
+        from graphql_api.clients.grpc_clients import GrpcAccessClient
+
+        user = GrpcAccessClient().resolve_session(token)
+    except BusinessError as exc:
         context["auth_error"] = str(exc)
+        return context
+    context["user"] = CurrentUser(id=user.id, login=user.login, role=user.role, full_name=user.full_name)
+    staff_token.set(token)
     return context
 
 
@@ -81,60 +60,28 @@ def require(info, roles: set[str]) -> CurrentUser:
     return user
 
 
-def start_session(user_id: int, login: str, role: str, full_name: str) -> str:
-    jti = uuid.uuid4().hex
-    payload = {
-        "sub": str(user_id),
-        "login": login,
-        "role": role,
-        "name": full_name,
-        "jti": jti,
-        "exp": datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds()),
-    }
-    token = jwt.encode(payload, _secret(), algorithm=ALGORITHM)
-    try:
-        redis_client().setex(
-            PREFIX + jti,
-            ttl_seconds(),
-            json.dumps(
-                {"user_id": user_id, "login": login, "role": role, "full_name": full_name},
-                ensure_ascii=False,
-            ),
-        )
-    except redis.RedisError:
-        raise AuthError("Сервис сессий недоступен") from None
-    return token
-
-
-def resolve_token(token: str) -> CurrentUser:
-    try:
-        payload = jwt.decode(token, _secret(), algorithms=[ALGORITHM])
-    except jwt.ExpiredSignatureError:
-        raise AuthError("Сессия истекла. Войдите снова") from None
-    except jwt.PyJWTError:
-        raise AuthError("Сессия недействительна. Войдите снова") from None
-    jti = payload.get("jti")
-    try:
-        raw = redis_client().get(PREFIX + jti) if jti else None
-    except redis.RedisError:
-        raise AuthError("Сервис сессий недоступен") from None
-    if not raw:
-        raise AuthError("Сессия недействительна. Войдите снова")
-    saved = json.loads(raw)
-    if str(saved["user_id"]) != str(payload.get("sub")) or saved["role"] != payload.get("role"):
-        raise AuthError("Сессия недействительна. Войдите снова")
-    return CurrentUser(
-        id=int(saved["user_id"]),
-        login=saved["login"],
-        role=saved["role"],
-        full_name=saved["full_name"],
-    )
+def require_contour(info) -> None:
+    expected = os.environ.get("CONTOUR_TOKEN", "").strip()
+    if not expected:
+        raise GraphQLError("Не задан ключ внешнего контура. Установите переменную окружения CONTOUR_TOKEN")
+    provided = str((info.context or {}).get("contour_token") or "").strip()
+    if not provided or len(provided) != len(expected) or not hmac.compare_digest(provided, expected):
+        raise GraphQLError("Внешний контур не подтверждён")
 
 
 def end_session(token: str) -> None:
-    resolve_token(token)
-    payload = jwt.decode(token, _secret(), algorithms=[ALGORITHM])
+    from graphql_api.clients.grpc_clients import GrpcAccessClient
+
     try:
-        redis_client().delete(PREFIX + payload["jti"])
-    except redis.RedisError:
-        raise AuthError("Сервис сессий недоступен") from None
+        GrpcAccessClient().close_session(token)
+    except BusinessError as exc:
+        raise AuthError(str(exc)) from None
+
+
+def clear_context(info) -> None:
+    context = info.context
+    if isinstance(context, dict):
+        context["user"] = None
+        context["token"] = None
+        context["auth_error"] = "Сессия недействительна. Войдите снова"
+    staff_token.set(None)

@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from shared.errors import BusinessError
+from shared.trace import scenario
 
 from services.incidents import store
 from services.incidents.models import Decision, Incident
@@ -34,9 +35,14 @@ def find_by_assessment(assessment_id: int) -> Incident | None:
 
 
 def open_incident(assessment_id: int, detected_at: str) -> Incident:
-    incident = store.insert_incident(assessment_id, detected_at)
-    publish_event("incident.opened", "инцидент", incident.id)
-    return incident
+    existing = store.find_by_assessment(assessment_id)
+    if existing is not None:
+        return existing
+    return store.insert_incident(
+        assessment_id,
+        detected_at,
+        before_commit=lambda incident_id: publish_event("incident.opened", "инцидент", incident_id),
+    )
 
 
 def require_confirmed(incident_ids: list[int]) -> list[int]:
@@ -55,15 +61,42 @@ def _require_comment(comment: str) -> str:
     return comment.strip()
 
 
-def release(incident_id: int, user_id: int, actor_role: str, comment: str, amount: str, amount_currency: str, threshold_amount: str, threshold_currency: str) -> Decision:
+def _subject_facts(incident: Incident) -> dict:
+    from grpc_gen.internal import operations, risk
+
+    assessment = risk.get_assessment(incident.assessment_id)
+    if assessment.subject_type == "операция":
+        operation = operations.get_operation(assessment.subject_id)
+        amount, currency = operation.amount, operation.currency
+    elif assessment.subject_type == "запрос аутентификации":
+        request = operations.get_auth_request(assessment.subject_id)
+        amount, currency = request.amount, request.currency
+    else:
+        raise BusinessError("Оценка не связана с операцией")
+    return {"amount": amount, "currency": currency, "recommendation": assessment.recommendation}
+
+
+def release(incident_id: int, user_id: int, actor_role: str, comment: str, amount: str, amount_currency: str, threshold_amount: str, threshold_currency: str, recommendation: str) -> Decision:
+    del amount, amount_currency, threshold_amount, threshold_currency, recommendation
+    with scenario("снятие приостановки"):
+        return _release(incident_id, user_id, actor_role, comment)
+
+
+def _release(incident_id: int, user_id: int, actor_role: str, comment: str) -> Decision:
     if actor_role != "оператор":
         raise BusinessError("Снять приостановку может оператор")
+    from grpc_gen.internal import access, risk
+
     incident = store.get_incident(incident_id)
+    facts = _subject_facts(incident)
+    threshold = risk.current_threshold()
+    if facts["recommendation"] != "приостановка":
+        raise BusinessError("Снять приостановку можно только для рекомендации «приостановка»")
     if incident.status in CLOSED:
         raise BusinessError("Инцидент уже закрыт")
-    if amount_currency != threshold_currency:
+    if facts["currency"] != threshold.currency:
         raise BusinessError("Сумма операции и порог заданы в разных валютах. Сравнение невозможно")
-    if Decimal(amount) > Decimal(threshold_amount):
+    if Decimal(facts["amount"]) > Decimal(threshold.amount):
         raise BusinessError("Сумма выше порога. Инцидент остаётся аналитику")
     decision = store.insert_decision(
         incident_id,
@@ -71,12 +104,18 @@ def release(incident_id: int, user_id: int, actor_role: str, comment: str, amoun
         "ложное срабатывание",
         _require_comment(comment),
         datetime.now().isoformat(timespec="seconds"),
+        before_commit=lambda _decision_id: publish_event("decision.recorded", "инцидент", incident_id, user_id),
     )
-    publish_event("decision.recorded", "инцидент", incident_id, user_id)
+    access.add_audit(user_id, "снял приостановку", "инцидент", incident_id)
     return decision
 
 
 def review(incident_id: int, user_id: int, actor_role: str, outcome: str, comment: str) -> Decision:
+    with scenario("разбор инцидента"):
+        return _review(incident_id, user_id, actor_role, outcome, comment)
+
+
+def _review(incident_id: int, user_id: int, actor_role: str, outcome: str, comment: str) -> Decision:
     if actor_role != "аналитик":
         raise BusinessError("Разбор инцидента выполняет аналитик")
     if outcome not in REVIEW:
@@ -84,14 +123,17 @@ def review(incident_id: int, user_id: int, actor_role: str, outcome: str, commen
     incident = store.get_incident(incident_id)
     if incident.status in CLOSED:
         raise BusinessError("Инцидент уже закрыт")
+    from grpc_gen.internal import access
+
     decision = store.insert_decision(
         incident_id,
         user_id,
         outcome,
         _require_comment(comment),
         datetime.now().isoformat(timespec="seconds"),
+        before_commit=lambda _decision_id: publish_event("decision.recorded", "инцидент", incident_id, user_id),
     )
-    publish_event("decision.recorded", "инцидент", incident_id, user_id)
+    access.add_audit(user_id, "зафиксировал решение", "инцидент", incident_id)
     return decision
 
 

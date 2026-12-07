@@ -144,7 +144,7 @@ def delete_dictionary(table: str, item_id: int) -> None:
         connection.execute(f"DELETE FROM {table} WHERE id = ?", (item_id,))
 
 
-def register(operation: dict, auth_request: dict | None) -> Operation:
+def register(operation: dict, auth_request: dict | None, before_commit=None) -> Operation:
     with session(SERVICE) as connection:
         auth_id = None
         if auth_request is not None:
@@ -191,4 +191,6 @@ def register(operation: dict, auth_request: dict | None) -> Operation:
                 operation["created_at"],
             ),
         )
+        if before_commit is not None:
+            before_commit(new_id)
     return get_operation(new_id)

@@ -9,10 +9,9 @@ from graphql_api.sessions import (
     QUEUE_ROLES,
     RULE_ROLES,
     STAFF_ROLES,
-    AuthError,
-    end_session,
+    clear_context,
     require,
-    start_session,
+    require_contour,
 )
 from shared.errors import BusinessError, NotFoundError
 
@@ -283,11 +282,29 @@ class LoginResultType:
 
 
 @strawberry.type
+class IntakeCardType:
+    id: int
+    masked_pan: str
+    status: str
+
+    @classmethod
+    def from_dto(cls, item) -> "IntakeCardType":
+        return cls(id=item.id, masked_pan=item.masked_pan, status=item.status)
+
+
+@strawberry.type
+class ContourResultType:
+    id: int
+    score: int
+    recommendation: str
+
+
+@strawberry.type
 class IntakeFormType:
     channels: list[DictionaryItemType]
     countries: list[DictionaryItemType]
     categories: list[DictionaryItemType]
-    cards: list[MonitoredCardType]
+    cards: list[IntakeCardType]
 
 
 @strawberry.type
@@ -364,41 +381,37 @@ class Query:
         actor(info, HEAD_ROLES)
         return call(lambda: ThresholdType(**monitoring.operator_threshold().__dict__))
 
-    @strawberry.field(description="Данные имитатора внешнего контура. Сотрудник для этого запроса не нужен")
-    def intake_form(self) -> IntakeFormType:
+    @strawberry.field(description="Справочники и маски карточек для доверенного внешнего контура. Имена держателей не отдаются")
+    def intake_form(self, info: Info) -> IntakeFormType:
+        require_contour(info)
         form = monitoring.dictionaries()
         return IntakeFormType(
             channels=[DictionaryItemType(id=item.id, code=item.code, name=item.name) for item in form.channels],
             countries=[DictionaryItemType(id=item.id, code=item.code, name=item.name) for item in form.countries],
             categories=[DictionaryItemType(id=item.id, code=item.code, name=item.name) for item in form.categories],
-            cards=[MonitoredCardType.from_dto(item) for item in monitoring.monitored_cards()],
+            cards=[IntakeCardType.from_dto(item) for item in monitoring.intake_cards()],
         )
 
 
 @strawberry.type
 class Mutation:
-    @strawberry.mutation(description="Вход сотрудника. В ответе JWT, пароль не возвращается")
+    @strawberry.mutation(description="Вход сотрудника. Токен выпускает Access Service, пароль не возвращается")
     def login(self, user_login: str, password: str) -> LoginResultType | None:
-        user = call(lambda: monitoring.login(user_login, password))
-        try:
-            token = start_session(user.id, user.login, user.role, user.full_name)
-        except AuthError as exc:
-            raise GraphQLError(str(exc)) from None
+        token, user = call(lambda: monitoring.login(user_login, password))
         return LoginResultType(token=token, user=StaffType.from_dto(user))
 
-    @strawberry.mutation(description="Завершает активную сессию")
+    @strawberry.mutation(description="Завершает активную сессию и снимает пользователя с контекста запроса")
     def logout(self, info: Info) -> ActionResultType | None:
         require(info, STAFF_ROLES)
         token = (info.context or {}).get("token")
-        try:
-            end_session(token)
-        except AuthError as exc:
-            raise GraphQLError(str(exc)) from None
+        call(lambda: monitoring.logout(token))
+        clear_context(info)
         return ActionResultType(message="Сессия завершена")
 
-    @strawberry.mutation(description="Приём сообщения внешнего контура и оценка риска")
+    @strawberry.mutation(description="Приём сообщения доверенного внешнего контура. Подробная карточка не отдаётся")
     def receive_operation(
         self,
+        info: Info,
         card_id: int,
         channel_code: str,
         country_code: str,
@@ -412,26 +425,26 @@ class Mutation:
         device_summary: str | None = None,
         merchant_summary: str | None = None,
         external_verdict: str | None = None,
-    ) -> OperationCardType | None:
-        return call(
-            lambda: OperationCardType.from_dto(
-                monitoring.receive_operation(
-                    card_id,
-                    channel_code,
-                    country_code,
-                    amount,
-                    currency,
-                    recipient,
-                    limit_checked,
-                    category_code,
-                    auth_mode,
-                    auth_result,
-                    device_summary,
-                    merchant_summary,
-                    external_verdict,
-                )
+    ) -> ContourResultType | None:
+        require_contour(info)
+        card = call(
+            lambda: monitoring.receive_operation(
+                card_id,
+                channel_code,
+                country_code,
+                amount,
+                currency,
+                recipient,
+                limit_checked,
+                category_code,
+                auth_mode,
+                auth_result,
+                device_summary,
+                merchant_summary,
+                external_verdict,
             )
         )
+        return ContourResultType(id=card.id, score=card.score, recommendation=card.recommendation)
 
     @strawberry.mutation(description="Оператор снимает приостановку в пределах порога")
     def release_suspension(self, info: Info, incident_id: int, comment: str) -> IncidentQueueItemType | None:
